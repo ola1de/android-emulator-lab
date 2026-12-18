@@ -152,6 +152,14 @@ PY
 }
 patch_props "$PRODIMG" /etc/build.prop
 patch_props "$VENDIMG" /build.prop
+# Strip AVB from fstab: fs_mgr rejects any vbmeta key it cannot chain to the
+# stock RSA4096 key, so mount /system without AVB (emulator-local image).
+debugfs -R "dump /etc/fstab.ranchu $WORK/fstab.ranchu" "$VENDIMG" 2>/dev/null
+sed -i 's/avb=vbmeta,//g; s/,avb=vbmeta//g' "$WORK/fstab.ranchu"
+debugfs -w -R "rm /etc/fstab.ranchu" "$VENDIMG" 2>/dev/null
+debugfs -w -R "write $WORK/fstab.ranchu /etc/fstab.ranchu" "$VENDIMG" 2>/dev/null
+debugfs -w -R "sif /etc/fstab.ranchu mode 0100644" "$VENDIMG" 2>/dev/null
+debugfs -R "cat /etc/fstab.ranchu" "$VENDIMG" 2>/dev/null | grep -c avb || echo "fstab avb stripped"
 
 echo "== 9. vbmeta (testkey-signed, AVB flags 3) + VerifiedBootParams =="
 # fs_mgr rejects unsigned (NONE) vbmeta: sign with the AOSP test key like stock.
