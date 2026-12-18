@@ -153,10 +153,20 @@ PY
 patch_props "$PRODIMG" /etc/build.prop
 patch_props "$VENDIMG" /build.prop
 
-echo "== 9. vbmeta (AVB disabled) + VerifiedBootParams =="
-python3 build/avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output "$WORK/vbmeta.img"
+echo "== 9. vbmeta (testkey-signed, AVB flags 3) + VerifiedBootParams =="
+# fs_mgr rejects unsigned (NONE) vbmeta: sign with the AOSP test key like stock.
+if [ ! -f build/testkey_rsa2048.pk8 ]; then
+  curl -sL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/testkey.pk8?format=TEXT" | base64 -d > build/testkey_rsa2048.pk8
+fi
+python3 build/avbtool.py make_vbmeta_image --algorithm SHA256_RSA2048 --key build/testkey_rsa2048.pk8 --flags 3 --padding_size 4096 --output "$WORK/vbmeta.img"
 DIGEST=$(python3 build/avbtool.py calculate_vbmeta_digest --image "$WORK/vbmeta.img")
-SIZE=256
+SIZE=$(python3 - "$WORK/vbmeta.img" <<'PYEOF'
+import struct, sys
+d=open(sys.argv[1],'rb').read(256)
+auth_size, aux_size = struct.unpack('>QQ', d[32:48])
+print(256 + auth_size + aux_size)
+PYEOF
+)
 cat > "$OUT/VerifiedBootParams.textproto" <<EOF
 major_version: 2
 param: "androidboot.vbmeta.size=$SIZE"
