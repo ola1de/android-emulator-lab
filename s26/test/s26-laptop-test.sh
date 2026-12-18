@@ -22,6 +22,16 @@ tail -n 80 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
 sleep 20
 shot() { "$ADB" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; echo "shot $1" >> "$LOG"; }
 shot 00-first-screen
+if [ "$B" != "1" ]; then
+  echo "BOOT FAILED - dumping diagnostics" >> "$LOG"
+  "$ADB" shell getprop >> "$LOG" 2>&1 || true
+  "$ADB" logcat -d -t 400 > "$SHOTS/boot-logcat.txt" 2>/dev/null || true
+  "$ADB" shell dmesg > "$SHOTS/boot-dmesg.txt" 2>/dev/null || true
+  tail -n 300 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
+  "$ADB" emu kill 2>/dev/null || kill $EMU_PID 2>/dev/null || true
+  echo "TEST_DONE_BOOT_FAILED" >> "$LOG"
+  cat "$LOG"; exit 0
+fi
 "$ADB" shell settings put secure user_setup_complete 1
 "$ADB" shell settings put global device_provisioned 1
 "$ADB" shell settings put global enable_freeform_support 1
