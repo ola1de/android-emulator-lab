@@ -1,0 +1,47 @@
+name: s26-laptop-test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lz4 e2fsprogs erofs-utils unzip python3-pil
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "emulator" "build-tools;37.0.0" >/dev/null
+      - name: Harvest S26 components
+        run: bash s26/harvest.sh 2>&1 | tail -n 100
+      - name: Download base + build image
+        run: |
+          mkdir -p s26/base
+          curl -sL -o s26/base/x86_64-37.0_r08.zip https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip
+          cd s26 && bash build-laptop-image.sh 2>&1 | tail -n 60
+          ls -lh build/out/system-images/android-37.0/google_apis/x86_64/
+      - name: Install image + create AVD
+        run: |
+          IMG=$ANDROID_HOME/system-images/android-37.0/google_apis/x86_64
+          mkdir -p "$IMG"
+          cp -r s26/build/out/system-images/android-37.0/google_apis/x86_64/* "$IMG"/
+          echo "no" | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n s26 -k "system-images;android-37.0;google_apis;x86_64" -d pixel_6 --force
+          CFG=$HOME/.android/avd/s26.avd/config.ini
+          sed -i 's/^hw.lcd.width=.*/hw.lcd.width=1080/; s/^hw.lcd.height=.*/hw.lcd.height=2340/; s/^hw.lcd.density=.*/hw.lcd.density=420/; s/^hw.ramSize=.*/hw.ramSize=4096/; s/^hw.cpu.ncore=.*/hw.cpu.ncore=4/' "$CFG"
+          grep -E "hw.lcd|hw.ramSize" "$CFG"
+      - name: Boot + screenshot test
+        run: bash s26/test/s26-laptop-test.sh
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s26-laptop-shots
+          path: test-shots/
+          if-no-files-found: warn
