@@ -127,6 +127,11 @@ adb shell input swipe 540 700 540 1800 400 || true
 sleep 2
 
 dismiss_anr
+# Rotate to landscape: the desktop is a 1920x1080 surface; portrait squeezes the taskbar/Start off-screen
+adb shell settings put system accelerometer_rotation 0 || true
+adb shell settings put system user_rotation 1 || true
+sleep 3
+echo "rotated: landscape for desktop captures" >> "$TAPS"
 # --- Desktop shell preview (v0.6.1 crash-fix check) ---
 DESKTOP_OK=0
 tap_text "Desktop" "desktop-tile" && DESKTOP_OK=1
@@ -191,6 +196,8 @@ fi
 adb shell input keyevent 4 || true
 sleep 2
 shot 08-after-back.png
+adb shell settings put system user_rotation 0 || true
+adb shell settings put system accelerometer_rotation 1 || true
 
 adb shell dumpsys activity activities > "$OUT/activity.txt" 2>&1 || true
 dump_ui window_dump.xml
