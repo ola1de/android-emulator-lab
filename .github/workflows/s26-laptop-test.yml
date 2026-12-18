@@ -87,6 +87,7 @@ jobs:
           INI
           $ANDROID_HOME/emulator/emulator -list-avds
       - name: Boot + screenshot test
+        timeout-minutes: 30
         run: bash s26/test/s26-laptop-test.sh
       - name: Upload core APKs
         if: always()
