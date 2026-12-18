@@ -160,8 +160,8 @@ if [ "$DESKTOP_OK" = 1 ]; then
     sleep 2
     shot 06-start-panel.png
     dump_ui dump-start.xml
-    # close Start panel before Tile
-    adb shell input keyevent 4 || true
+    # close Start panel by toggling the Start button (Back would exit the shell)
+    tap_text "NovaDesk" "start-panel-close" || true
     sleep 2
   fi
   if tap_text "Tile" "tile-menu"; then
