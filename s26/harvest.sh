@@ -2,7 +2,7 @@
 # Runner-side S26 component harvest: downloads S26 firmware (AP+USERDATA) via samloader,
 # extracts EROFS trees, copies components into assets/ for build-laptop-image.sh.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")"
 ROOT=$PWD
 SAM=$ROOT/tools/samloader; chmod +x "$SAM"
 mkdir -p fw assets/apks assets/fonts assets/media/wallpapers assets/media/audio assets/framework assets/permissions assets/bootanim
