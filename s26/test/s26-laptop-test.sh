@@ -9,12 +9,16 @@ ADB=$ANDROID_HOME/platform-tools/adb
 
 "$EMU" -avd s26 -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -wipe-data -memory 4096 -cores 4 > "$SHOTS/emulator.log" 2>&1 &
 EMU_PID=$!
-"$ADB" wait-for-device
+timeout 180 "$ADB" wait-for-device || echo "wait-for-device TIMEOUT" >> "$LOG"
+"$ADB" devices >> "$LOG" 2>&1 || true
+tail -n 60 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
 for i in $(seq 1 60); do
   B=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
   [ "$B" = "1" ] && break; sleep 10
 done
 echo "boot_completed=$B after ~$((i*10))s" | tee -a "$LOG"
+"$ADB" exec-out screencap -p > "$SHOTS/00-boot-attempt.png" 2>/dev/null || true
+tail -n 80 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
 sleep 20
 shot() { "$ADB" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; echo "shot $1" >> "$LOG"; }
 shot 00-first-screen
