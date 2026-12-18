@@ -179,5 +179,5 @@ cp "$BASEDIR/ramdisk.img" "$OUT/ramdisk.img"  # stock ramdisk: classpath graft l
 
 echo "== 12. copy remaining base files =="
 for f in "$BASEDIR"/*; do b=$(basename "$f"); [ -f "$OUT/$b" ] || cp -r "$f" "$OUT/$b"; done
-sha256sum "$OUT"/* | tee build/out/SHA256SUMS.txt
+find "$OUT" -maxdepth 1 -type f -exec sha256sum {} + | tee build/out/SHA256SUMS.txt
 echo "BUILD_DONE"
