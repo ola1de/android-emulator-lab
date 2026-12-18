@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-APK="${1:-apks/NovaDesk-v0.6-debug.apk}"
+APK="${1:-apks/NovaDesk-v0.6.1-debug.apk}"
 PKG="${2:-com.novadesk.app}"
 API="${3:-34}"
 OUT="shots"
@@ -10,9 +10,10 @@ TAPS="$OUT/taps.txt"
 
 adb wait-for-device
 sleep 20
-adb shell settings put global window_animation_scale 0 || true
-adb shell settings put global transition_animation_scale 0 || true
-adb shell settings put global animator_duration_scale 0 || true
+# Keep animations ON (v0.6.1 design check); waits below let them settle
+adb shell settings put global window_animation_scale 1 || true
+adb shell settings put global transition_animation_scale 1 || true
+adb shell settings put global animator_duration_scale 1 || true
 
 echo "== install =="
 adb install -r "$APK" > "$OUT/install.txt" 2>&1 || true
@@ -20,7 +21,6 @@ cat "$OUT/install.txt"
 INSTALLED=no
 grep -q Success "$OUT/install.txt" && INSTALLED=yes
 
-# Pre-grant runtime permissions so dialogs do not cover the UI
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.ANSWER_PHONE_CALLS >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.READ_PHONE_STATE >/dev/null 2>&1 || true
@@ -48,7 +48,6 @@ dump_ui() {
   adb pull /sdcard/window_dump.xml "$OUT/$name" >/dev/null 2>&1 || true
 }
 
-# tap_text <substring> <label>: find node whose text/content-desc contains substring, tap centre.
 tap_text() {
   local needle="$1" label="$2"
   adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
@@ -75,18 +74,7 @@ def find(exact):
                 x1,y1,x2,y2 = map(int, bm.groups())
                 return f"{(x1+x2)//2} {(y1+y2)//2}"
     return ''
-found = find(True) or find(False)
-print(found)
-sys.exit(0)
-for m in []:
-    node = m
-    if False:
-        bm = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
-        if bm:
-            x1,y1,x2,y2 = map(int, bm.groups())
-            print(f"{(x1+x2)//2} {(y1+y2)//2}")
-            sys.exit(0)
-print('')
+print(find(True) or find(False))
 PY
 )"
   if [ -n "$coords" ]; then
@@ -98,6 +86,11 @@ PY
   return 1
 }
 
+dump_has() {
+  adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/window_dump.xml /tmp/window_dump.xml >/dev/null 2>&1 || true
+  grep -q "$1" /tmp/window_dump.xml 2>/dev/null
+}
 
 dismiss_anr() {
   local i
@@ -116,6 +109,7 @@ dismiss_anr() {
 }
 
 dismiss_anr
+sleep 2
 shot 01-launch.png
 dump_ui dump-control.xml
 sleep 1
@@ -133,21 +127,32 @@ adb shell input swipe 540 700 540 1800 400 || true
 sleep 2
 
 dismiss_anr
-# Desktop shell preview
+# --- Desktop shell preview (v0.6.1 crash-fix check) ---
 DESKTOP_OK=0
-tap_text "Preview desktop shell" "desktop" && DESKTOP_OK=1 || tap_text "Desktop" "desktop-tile" && DESKTOP_OK=1
+tap_text "Desktop" "desktop-tile" && DESKTOP_OK=1
 if [ "$DESKTOP_OK" = 0 ]; then
   echo "desktop: tap route failed, trying direct activity start" >> "$TAPS"
   adb shell am start -n "$PKG/.DesktopShellActivity" >> "$TAPS" 2>&1 && DESKTOP_OK=1
 fi
+DESKTOP_VISIBLE=no
 if [ "$DESKTOP_OK" = 1 ]; then
   sleep 4
   shot 05-desktop.png
   dump_ui dump-desktop.xml
-  if tap_text "Start" "start-panel"; then
-    sleep 3
+  if dump_has 'text="Tile"'; then DESKTOP_VISIBLE=yes; fi
+  echo "desktop_visible_tile_button: $DESKTOP_VISIBLE" >> "$TAPS"
+  DPID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+  echo "desktop_pid_after_launch: ${DPID:-none}" >> "$TAPS"
+  adb shell dumpsys activity top > "$OUT/top-desktop.txt" 2>&1 || true
+
+  # Start panel: taskbar Start button is labelled NovaDesk
+  if tap_text "NovaDesk" "start-panel" || tap_text "Start" "start-panel-fallback"; then
+    sleep 2
     shot 06-start-panel.png
     dump_ui dump-start.xml
+    # close Start panel before Tile
+    adb shell input keyevent 4 || true
+    sleep 2
   fi
   if tap_text "Tile" "tile-menu"; then
     sleep 2
@@ -156,30 +161,35 @@ if [ "$DESKTOP_OK" = 1 ]; then
     adb shell input keyevent 4 || true
     sleep 2
   fi
+  # Leave the shell back to the control panel
   adb shell input keyevent 4 || true
   sleep 2
-  # If back only closed the Start panel, back again to leave the shell
-  if ! tap_text "Preview desktop shell" "check-back-on-control"; then
+  if ! dump_has 'Desktop session'; then
     adb shell input keyevent 4 || true
     sleep 2
-  else
-    # that tap re-opened the shell; go back once more
-    sleep 2
-    adb shell input keyevent 4 || true
-    sleep 2
+  fi
+  if ! dump_has 'Desktop session'; then
+    echo "back-to-control: relaunching MainActivity" >> "$TAPS"
+    adb shell am start -n "$PKG/.MainActivity" >> "$TAPS" 2>&1 || true
+    sleep 3
   fi
 fi
 
 dismiss_anr
-# Files window from control panel (Files card may need one scroll)
-if ! tap_text "Open NovaDesk files" "files"; then
-  adb shell input swipe 540 1800 540 700 400 || true
-  sleep 2
-  tap_text "Open NovaDesk files" "files-after-scroll" || tap_text "Files" "files-tile" || { echo "files: tap route failed, trying direct activity start" >> "$TAPS"; adb shell am start -n "$PKG/.FilesActivity" >> "$TAPS" 2>&1 || true; }
+# --- Files window ---
+if ! dump_has 'Desktop session'; then
+  echo "files: not on control panel, relaunching MainActivity" >> "$TAPS"
+  adb shell am start -n "$PKG/.MainActivity" >> "$TAPS" 2>&1 || true
+  sleep 3
+fi
+if ! tap_text "Files" "files-tile"; then
+  echo "files: tap route failed, trying direct activity start" >> "$TAPS"
+  adb shell am start -n "$PKG/.FilesActivity" >> "$TAPS" 2>&1 || true
 fi
 sleep 3
 shot 07-files.png
 dump_ui dump-files.xml
+echo "files_mini_pip_visible: $(dump_has 'Mini (PiP)' && echo yes || echo no)" >> "$TAPS"
 
 adb shell input keyevent 4 || true
 sleep 2
@@ -193,8 +203,10 @@ PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
 PID_ALIVE=no; [ -n "${PID:-}" ] && PID_ALIVE=yes
 LAUNCHED=no; [ "$PID_ALIVE" = yes ] && LAUNCHED=yes
 CRASH=no
-if grep -E "FATAL EXCEPTION" -A 5 "$OUT/logcat.txt" 2>/dev/null | grep -q "$PKG"; then CRASH=yes; fi
+if grep -E "FATAL EXCEPTION" -A 8 "$OUT/logcat.txt" 2>/dev/null | grep -q "$PKG"; then CRASH=yes; fi
 if grep -q "Process $PKG.*has died" "$OUT/logcat.txt" 2>/dev/null; then CRASH=yes; fi
+DESKTOP_CRASH=no
+if grep -E "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" 2>/dev/null | grep -q "DesktopShellActivity"; then DESKTOP_CRASH=yes; fi
 
 {
   echo "package: $PKG"
@@ -205,6 +217,8 @@ if grep -q "Process $PKG.*has died" "$OUT/logcat.txt" 2>/dev/null; then CRASH=ye
   echo "pid_alive: $PID_ALIVE"
   echo "pid: ${PID:-}"
   echo "crash_found: $CRASH"
+  echo "desktop_crash_found: $DESKTOP_CRASH"
+  echo "desktop_visible: $DESKTOP_VISIBLE"
   echo "device_sdk: $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
   echo "device_release: $(adb shell getprop ro.build.version.release | tr -d '\r')"
   echo "device_model: $(adb shell getprop ro.product.model | tr -d '\r')"
