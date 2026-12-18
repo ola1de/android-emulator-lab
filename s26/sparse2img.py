@@ -23,5 +23,5 @@ with open(src, 'rb') as f, open(dst, 'wb') as out:
             f.read(data_sz)
         else:
             sys.exit(f"unknown chunk {ctype:x}")
-out.truncate(total_blks * blk)
+    out.truncate(total_blks * blk)
 print("sparse converted")
