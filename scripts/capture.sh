@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-APK="${1:-apks/NovaDesk-v0.5-debug.apk}"
+APK="${1:-apks/NovaDesk-v0.6-debug.apk}"
 PKG="${2:-com.novadesk.app}"
 API="${3:-34}"
 OUT="shots"
@@ -55,14 +55,26 @@ try:
     xml = open('/tmp/window_dump.xml', encoding='utf-8', errors='ignore').read()
 except Exception:
     print(''); sys.exit(0)
-for m in re.finditer(r'<node[^>]*>', xml):
-    node = m.group(0)
-    text = ''
-    tm = re.search(r'text="([^"]*)"', node)
-    if tm: text = tm.group(1)
-    dm = re.search(r'content-desc="([^"]*)"', node)
-    desc = dm.group(1) if dm else ''
-    if needle in text.lower() or needle in desc.lower():
+nodes = [m.group(0) for m in re.finditer(r'<node[^>]*>', xml)]
+def find(exact):
+    for node in nodes:
+        tm = re.search(r'text="([^"]*)"', node)
+        text = tm.group(1) if tm else ''
+        dm = re.search(r'content-desc="([^"]*)"', node)
+        desc = dm.group(1) if dm else ''
+        hit = (text.lower() == needle or desc.lower() == needle) if exact else (needle in text.lower() or needle in desc.lower())
+        if hit:
+            bm = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+            if bm:
+                x1,y1,x2,y2 = map(int, bm.groups())
+                return f"{(x1+x2)//2} {(y1+y2)//2}"
+    return ''
+found = find(True) or find(False)
+print(found)
+sys.exit(0)
+for m in []:
+    node = m
+    if False:
         bm = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
         if bm:
             x1,y1,x2,y2 = map(int, bm.groups())
@@ -99,7 +111,9 @@ sleep 2
 
 dismiss_anr
 # Desktop shell preview
-if tap_text "Preview desktop shell" "desktop"; then
+DESKTOP_OK=0
+tap_text "Preview desktop shell" "desktop" && DESKTOP_OK=1 || tap_text "Desktop" "desktop-tile" && DESKTOP_OK=1
+if [ "$DESKTOP_OK" = 1 ]; then
   sleep 4
   shot 05-desktop.png
   dump_ui dump-desktop.xml
@@ -107,6 +121,13 @@ if tap_text "Preview desktop shell" "desktop"; then
     sleep 3
     shot 06-start-panel.png
     dump_ui dump-start.xml
+  fi
+  if tap_text "Tile" "tile-menu"; then
+    sleep 2
+    shot 06b-tile-menu.png
+    dump_ui dump-tile.xml
+    adb shell input keyevent 4 || true
+    sleep 2
   fi
   adb shell input keyevent 4 || true
   sleep 2
@@ -127,7 +148,7 @@ dismiss_anr
 if ! tap_text "Open NovaDesk files" "files"; then
   adb shell input swipe 540 1800 540 700 400 || true
   sleep 2
-  tap_text "Open NovaDesk files" "files-after-scroll" || true
+  tap_text "Open NovaDesk files" "files-after-scroll" || tap_text "Files" "files-tile" || true
 fi
 sleep 3
 shot 07-files.png
