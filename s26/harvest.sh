@@ -88,7 +88,11 @@ mkdir -p fw/udx fw/udtree
 tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx userdata.img.lz4 2>/dev/null || tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx
 lz4 -dc fw/udx/userdata.img.lz4 > fw/userdata.img
 python3 sparse2img.py fw/userdata.img fw/userdata-raw.img || cp fw/userdata.img fw/userdata-raw.img
-debugfs -R "rdump / fw/udtree" fw/userdata-raw.img >/dev/null 2>&1 || true
+mkdir -p fw/udmnt
+sudo mount -o loop,ro fw/userdata-raw.img fw/udmnt
+cp -r fw/udmnt/. fw/udtree/ 2>/dev/null || sudo cp -r fw/udmnt/. fw/udtree/
+sudo umount fw/udmnt || true
+ls fw/udtree | head
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 : > assets/core-packages.txt
 for pat in Calculator ClockPackage SecCalendar SamsungNotes SBrowser VoiceRecorder SecVoiceRecorder Messaging Messages SecEmail Email Reminder GalaxyStore SamsungMembers SmartThings; do
