@@ -104,7 +104,9 @@ echo "-- apk_list_userdata.txt --"; cat fw/udmnt/apk_list_userdata.txt 2>/dev/nu
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 : > assets/core-packages.txt
 KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser VoiceNote_5.0 SmartReminder SmartThings Tips"
+echo "-- pdp_bkup listing --"; sudo ls fw/udmnt/pdp_bkup 2>/dev/null | head -50 || echo "pdp_bkup list failed"
 while IFS= read -r line; do
+  line=${line%$'\r'}
   dir=$(basename "$(dirname "$line")")
   case " $KEEP " in *" $dir "*) ;; *) continue;; esac
   src=""
