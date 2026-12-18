@@ -10,10 +10,10 @@ TAPS="$OUT/taps.txt"
 
 adb wait-for-device
 sleep 20
-# Keep animations ON (v0.6.1 design check); waits below let them settle
-adb shell settings put global window_animation_scale 1 || true
-adb shell settings put global transition_animation_scale 1 || true
-adb shell settings put global animator_duration_scale 1 || true
+# Animations off for deterministic captures (entrance anims settle instantly); waits below still applied
+adb shell settings put global window_animation_scale 0 || true
+adb shell settings put global transition_animation_scale 0 || true
+adb shell settings put global animator_duration_scale 0 || true
 
 echo "== install =="
 adb install -r "$APK" > "$OUT/install.txt" 2>&1 || true
@@ -137,6 +137,9 @@ fi
 DESKTOP_VISIBLE=no
 if [ "$DESKTOP_OK" = 1 ]; then
   sleep 4
+  # Dismiss Android first-run immersive "Viewing full screen" cling if present
+  if tap_text "Got it" "immersive-gotit"; then sleep 2; fi
+  sleep 1
   shot 05-desktop.png
   dump_ui dump-desktop.xml
   if dump_has 'text="Tile"'; then DESKTOP_VISIBLE=yes; fi
@@ -161,35 +164,29 @@ if [ "$DESKTOP_OK" = 1 ]; then
     adb shell input keyevent 4 || true
     sleep 2
   fi
-  # Leave the shell back to the control panel
-  adb shell input keyevent 4 || true
-  sleep 2
-  if ! dump_has 'Desktop session'; then
-    adb shell input keyevent 4 || true
-    sleep 2
-  fi
-  if ! dump_has 'Desktop session'; then
-    echo "back-to-control: relaunching MainActivity" >> "$TAPS"
-    adb shell am start -n "$PKG/.MainActivity" >> "$TAPS" 2>&1 || true
+  # Files window from the desktop itself (Files desktop icon / pinned F)
+  if tap_text "Files" "desktop-files"; then
     sleep 3
+    shot 07-files.png
+    dump_ui dump-files.xml
+    echo "files_mini_pip_visible: $(dump_has 'Mini (PiP)' && echo yes || echo no)" >> "$TAPS"
+    FILES_DONE=1
   fi
 fi
 
 dismiss_anr
-# --- Files window ---
-if ! dump_has 'Desktop session'; then
-  echo "files: not on control panel, relaunching MainActivity" >> "$TAPS"
+# --- Files fallback via control panel if desktop route missed it ---
+if [ "${FILES_DONE:-0}" != 1 ]; then
+  adb shell am force-stop "$PKG" || true
+  sleep 1
   adb shell am start -n "$PKG/.MainActivity" >> "$TAPS" 2>&1 || true
+  sleep 4
+  tap_text "Files" "files-tile" || true
   sleep 3
+  shot 07-files.png
+  dump_ui dump-files.xml
+  echo "files_mini_pip_visible: $(dump_has 'Mini (PiP)' && echo yes || echo no)" >> "$TAPS"
 fi
-if ! tap_text "Files" "files-tile"; then
-  echo "files: tap route failed, trying direct activity start" >> "$TAPS"
-  adb shell am start -n "$PKG/.FilesActivity" >> "$TAPS" 2>&1 || true
-fi
-sleep 3
-shot 07-files.png
-dump_ui dump-files.xml
-echo "files_mini_pip_visible: $(dump_has 'Mini (PiP)' && echo yes || echo no)" >> "$TAPS"
 
 adb shell input keyevent 4 || true
 sleep 2
