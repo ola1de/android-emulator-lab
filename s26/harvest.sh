@@ -20,7 +20,7 @@ python3 build/lpunpack.py fw/super.img fw/lp
 ls -lh fw/lp
 mkdir -p fw/tree
 for part in system product system_ext; do
-  img=$(ls fw/lp/${part}_a.img fw/lp/${part}.img 2>/dev/null | head -1)
+  img=fw/lp/${part}_a.img; [ -f "$img" ] || img=fw/lp/${part}.img
   echo "extract $part from $img"
   fsck.erofs --extract=fw/tree/$part "$img" >/dev/null 2>&1 || fsck.erofs --extract=fw/tree/$part "$img"
 done
