@@ -15,11 +15,13 @@ with open(src, 'rb') as f, open(dst, 'wb') as out:
             out.write(f.read(data_sz))
         elif ctype == 0xCAC2:  # FILL
             fill = f.read(4)
-            out.write(fill * (cblks * blk // 4))
+            if fill == b'\x00\x00\x00\x00': out.seek(cblks * blk, 1)
+            else: out.write(fill * (cblks * blk // 4))
         elif ctype == 0xCAC3:  # DONT_CARE
-            out.write(b'\x00' * (cblks * blk))
+            out.seek(cblks * blk, 1)
         elif ctype == 0xCAC4:  # CRC32
             f.read(data_sz)
         else:
             sys.exit(f"unknown chunk {ctype:x}")
+out.truncate(total_blks * blk)
 print("sparse converted")
