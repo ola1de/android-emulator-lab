@@ -40,6 +40,16 @@ jobs:
           grep -E "hw.lcd|hw.ramSize" "$CFG"
       - name: Boot + screenshot test
         run: bash s26/test/s26-laptop-test.sh
+      - name: Upload core APKs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s26-core-apks
+          path: |
+            s26/assets/apks/
+            s26/assets/core-packages.txt
+            harvest.log
+          if-no-files-found: warn
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
