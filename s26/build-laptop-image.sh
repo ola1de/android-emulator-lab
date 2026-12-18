@@ -163,7 +163,7 @@ DIGEST=$(python3 build/avbtool.py calculate_vbmeta_digest --image "$WORK/vbmeta.
 SIZE=$(python3 - "$WORK/vbmeta.img" <<'PYEOF'
 import struct, sys
 d=open(sys.argv[1],'rb').read(256)
-auth_size, aux_size = struct.unpack('>QQ', d[32:48])
+auth_size, aux_size = struct.unpack('>QQ', d[12:28])
 print(256 + auth_size + aux_size)
 PYEOF
 )
