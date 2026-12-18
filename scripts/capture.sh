@@ -25,6 +25,12 @@ adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 
 adb shell pm grant "$PKG" android.permission.ANSWER_PHONE_CALLS >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.READ_PHONE_STATE >/dev/null 2>&1 || true
 
+# Reset the wedged Pixel Launcher before it can ANR over the app
+adb shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+adb shell pm clear com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+adb shell am force-stop com.android.launcher3 >/dev/null 2>&1 || true
+sleep 3
+
 echo "== launch =="
 adb logcat -c || true
 adb shell am start -n "$PKG/.MainActivity" || adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 || true
@@ -100,8 +106,8 @@ dismiss_anr() {
     adb pull /sdcard/window_dump.xml /tmp/window_dump.xml >/dev/null 2>&1 || true
     if grep -q "isn't responding" /tmp/window_dump.xml 2>/dev/null; then
       echo "ANR dialog present (attempt $i), dismissing" >> "$TAPS"
-      tap_text "Wait" "anr-wait" || tap_text "Close app" "anr-close" || true
-      sleep 4
+      tap_text "Close app" "anr-close" || tap_text "Wait" "anr-wait" || true
+      sleep 6
     else
       return 0
     fi
@@ -130,6 +136,10 @@ dismiss_anr
 # Desktop shell preview
 DESKTOP_OK=0
 tap_text "Preview desktop shell" "desktop" && DESKTOP_OK=1 || tap_text "Desktop" "desktop-tile" && DESKTOP_OK=1
+if [ "$DESKTOP_OK" = 0 ]; then
+  echo "desktop: tap route failed, trying direct activity start" >> "$TAPS"
+  adb shell am start -n "$PKG/.DesktopShellActivity" >> "$TAPS" 2>&1 && DESKTOP_OK=1
+fi
 if [ "$DESKTOP_OK" = 1 ]; then
   sleep 4
   shot 05-desktop.png
@@ -165,7 +175,7 @@ dismiss_anr
 if ! tap_text "Open NovaDesk files" "files"; then
   adb shell input swipe 540 1800 540 700 400 || true
   sleep 2
-  tap_text "Open NovaDesk files" "files-after-scroll" || tap_text "Files" "files-tile" || true
+  tap_text "Open NovaDesk files" "files-after-scroll" || tap_text "Files" "files-tile" || { echo "files: tap route failed, trying direct activity start" >> "$TAPS"; adb shell am start -n "$PKG/.FilesActivity" >> "$TAPS" 2>&1 || true; }
 fi
 sleep 3
 shot 07-files.png
