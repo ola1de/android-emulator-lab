@@ -99,33 +99,27 @@ mkdir -p fw/udmnt
 sudo mount -o loop,ro fw/userdata-raw.img fw/udmnt
 ls fw/udmnt | head
 df -h . | tail -1
-echo "-- userdata root --"; ls -la fw/udmnt
-echo "-- apk_list_userdata.txt --"; cat fw/udmnt/apk_list_userdata.txt 2>/dev/null | head -80
-echo "-- all apks in userdata --"; find fw/udmnt -name "*.apk" 2>/dev/null | head -120
-echo "-- pdp_bkup --"; find fw/udmnt/pdp_bkup -maxdepth 3 2>/dev/null | head -60
-echo "-- kpp --"; find fw/udmnt/kpp -maxdepth 3 2>/dev/null | head -40
+echo "-- userdata root --"; ls -la fw/udmnt || true
+echo "-- apk_list_userdata.txt --"; cat fw/udmnt/apk_list_userdata.txt 2>/dev/null | head -80 || true
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 : > assets/core-packages.txt
-for pat in Calculator ClockPackage SecCalendar SamsungNotes SBrowser VoiceRecorder SecVoiceRecorder Messaging Messages SecEmail Email Reminder GalaxyStore SamsungMembers SmartThings; do
-  while IFS= read -r apk; do
-    pkg=$("$AAPT2" dump packagename "$apk" 2>/dev/null | head -1)
-    [ -n "$pkg" ] || continue
-    dir=$(dirname "$apk")
-    mkdir -p "assets/apks/$pkg"
-    cp "$dir"/*.apk "assets/apks/$pkg/" 2>/dev/null || cp "$apk" "assets/apks/$pkg/"
-    echo "$pkg" >> assets/core-packages.txt
-    echo "core: $pkg <- $apk"
-  done < <(find fw/udmnt -iname "*$pat*.apk" 2>/dev/null | head -3)
-# fallback: scan every apk in userdata, keep known core packages
-while IFS= read -r apk; do
-  pkg=$("$AAPT2" dump packagename "$apk" 2>/dev/null | head -1)
-  case "$pkg" in
-    com.sec.android.app.calculator|com.sec.android.app.clockpackage|com.samsung.android.calendar|com.samsung.android.app.notes|com.sec.android.app.sbrowser|com.sec.android.app.voicenote|com.samsung.android.messaging|com.samsung.android.email.provider|com.samsung.android.app.reminder|com.sec.android.app.myfiles)
-      dir=$(dirname "$apk"); mkdir -p "assets/apks/$pkg"; cp "$dir"/*.apk "assets/apks/$pkg/" 2>/dev/null || cp "$apk" "assets/apks/$pkg/"
-      echo "$pkg" >> assets/core-packages.txt; echo "core-fallback: $pkg <- $apk";;
-  esac
-done < <(find fw/udmnt -name "*.apk" 2>/dev/null)
-done
+KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser VoiceNote_5.0 SmartReminder SmartThings Tips"
+while IFS= read -r line; do
+  dir=$(basename "$(dirname "$line")")
+  case " $KEEP " in *" $dir "*) ;; *) continue;; esac
+  src=""
+  for cand in "fw/udmnt/pdp_bkup$line" "fw/udmnt$line" "fw/udmnt/kpp$line"; do
+    if sudo test -f "$cand"; then src="$cand"; break; fi
+  done
+  if [ -z "$src" ]; then echo "core MISSING $dir ($line)"; continue; fi
+  sudo cp "$src" /tmp/core.apk
+  pkg=$("$AAPT2" dump packagename /tmp/core.apk 2>/dev/null | head -1)
+  if [ -z "$pkg" ]; then echo "core NOPKG $dir"; continue; fi
+  mkdir -p "assets/apks/$pkg"
+  sudo cp "$(dirname "$src")"/*.apk "assets/apks/$pkg/" 2>/dev/null || cp /tmp/core.apk "assets/apks/$pkg/"
+  echo "$pkg" >> assets/core-packages.txt
+  echo "core: $pkg <- $src"
+done < fw/udmnt/apk_list_userdata.txt
 sort -u assets/core-packages.txt -o assets/core-packages.txt
 sudo umount fw/udmnt || true
 rm -f fw/userdata-raw.img
