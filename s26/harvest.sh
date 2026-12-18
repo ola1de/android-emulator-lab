@@ -16,14 +16,19 @@ echo "== extract AP super =="
 mkdir -p fw/apx fw/lp
 tar -xf fw/ap/AP_*.tar.md5 -C fw/apx super.img.lz4 2>/dev/null || tar -xf fw/ap/AP_*.tar.md5 -C fw/apx
 lz4 -dc fw/apx/super.img.lz4 > fw/super.img
+rm -rf fw/ap fw/apx
 python3 build/lpunpack.py fw/super.img fw/lp
+rm -f fw/super.img fw/lp/vendor*.img fw/lp/odm*.img fw/lp/*_b.img fw/lp/system_dlkm*.img
+df -h . | tail -1
 ls -lh fw/lp
 mkdir -p fw/tree
 for part in system product system_ext; do
   img=fw/lp/${part}_a.img; [ -f "$img" ] || img=fw/lp/${part}.img
   echo "extract $part from $img"
   fsck.erofs --extract=fw/tree/$part "$img" >/dev/null 2>&1 || fsck.erofs --extract=fw/tree/$part "$img"
+  rm -f "$img"
 done
+df -h . | tail -1
 SYS=fw/tree/system/system; PROD=fw/tree/product; SYSEXT=fw/tree/system_ext/system_ext
 
 echo "== harvest APKs (system/product) =="
@@ -87,12 +92,13 @@ echo "== harvest USERDATA core apps =="
 mkdir -p fw/udx fw/udtree
 tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx userdata.img.lz4 2>/dev/null || tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx
 lz4 -dc fw/udx/userdata.img.lz4 > fw/userdata.img
+rm -rf fw/userdata fw/udx
 python3 sparse2img.py fw/userdata.img fw/userdata-raw.img || cp fw/userdata.img fw/userdata-raw.img
+rm -f fw/userdata.img
 mkdir -p fw/udmnt
 sudo mount -o loop,ro fw/userdata-raw.img fw/udmnt
-cp -r fw/udmnt/. fw/udtree/ 2>/dev/null || sudo cp -r fw/udmnt/. fw/udtree/
-sudo umount fw/udmnt || true
-ls fw/udtree | head
+ls fw/udmnt | head
+df -h . | tail -1
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 : > assets/core-packages.txt
 for pat in Calculator ClockPackage SecCalendar SamsungNotes SBrowser VoiceRecorder SecVoiceRecorder Messaging Messages SecEmail Email Reminder GalaxyStore SamsungMembers SmartThings; do
@@ -104,9 +110,12 @@ for pat in Calculator ClockPackage SecCalendar SamsungNotes SBrowser VoiceRecord
     cp "$dir"/*.apk "assets/apks/$pkg/" 2>/dev/null || cp "$apk" "assets/apks/$pkg/"
     echo "$pkg" >> assets/core-packages.txt
     echo "core: $pkg <- $apk"
-  done < <(find fw/udtree -iname "*$pat*.apk" 2>/dev/null | head -3)
+  done < <(find fw/udmnt -iname "*$pat*.apk" 2>/dev/null | head -3)
 done
 sort -u assets/core-packages.txt -o assets/core-packages.txt
+sudo umount fw/udmnt || true
+rm -f fw/userdata-raw.img
+cat assets/core-packages.txt
 
 echo "== fonts =="
 cp $SYS/fonts/Samsung*.ttf assets/fonts/ 2>/dev/null || true
