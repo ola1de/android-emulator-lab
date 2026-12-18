@@ -9,7 +9,7 @@ TAPS="$OUT/taps.txt"
 : > "$TAPS"
 
 adb wait-for-device
-sleep 5
+sleep 20
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
 adb shell settings put global animator_duration_scale 0 || true
@@ -80,6 +80,7 @@ PY
   return 1
 }
 
+dismiss_anr
 shot 01-launch.png
 dump_ui dump-control.xml
 sleep 1
@@ -96,6 +97,7 @@ sleep 1
 adb shell input swipe 540 700 540 1800 400 || true
 sleep 2
 
+dismiss_anr
 # Desktop shell preview
 if tap_text "Preview desktop shell" "desktop"; then
   sleep 4
@@ -120,6 +122,7 @@ if tap_text "Preview desktop shell" "desktop"; then
   fi
 fi
 
+dismiss_anr
 # Files window from control panel (Files card may need one scroll)
 if ! tap_text "Open NovaDesk files" "files"; then
   adb shell input swipe 540 1800 540 700 400 || true
