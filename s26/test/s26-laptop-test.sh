@@ -7,7 +7,7 @@ export ANDROID_AVD_HOME=$HOME/.android/avd
 EMU=$ANDROID_HOME/emulator/emulator
 ADB=$ANDROID_HOME/platform-tools/adb
 
-"$EMU" -avd s26 -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -wipe-data -memory 4096 -cores 4 > "$SHOTS/emulator.log" 2>&1 &
+"$EMU" -avd s26 -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -wipe-data -show-kernel -memory 4096 -cores 4 > "$SHOTS/emulator.log" 2>&1 &
 EMU_PID=$!
 timeout 180 "$ADB" wait-for-device || echo "wait-for-device TIMEOUT" >> "$LOG"
 "$ADB" devices >> "$LOG" 2>&1 || true
