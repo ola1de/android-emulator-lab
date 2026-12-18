@@ -1,0 +1,47 @@
+name: Emulator screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android API level
+        required: true
+        default: "34"
+      apk_path:
+        description: APK path in repo
+        required: true
+        default: apks/NovaDesk-v0.4-debug.apk
+      package_name:
+        description: Package name
+        required: true
+        default: com.novadesk.app
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run emulator capture
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: bash scripts/capture.sh "${{ inputs.apk_path }}" "${{ inputs.package_name }}" "${{ inputs.api_level }}"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-shots
+          path: shots/
+          if-no-files-found: warn
