@@ -53,6 +53,11 @@ done
 sleep 4
 "$ADB" shell am start --windowingMode 5 -n com.sec.android.app.myfiles/com.sec.android.app.myfiles.common.ui.MainActivity >/dev/null 2>&1 || "$ADB" shell monkey -p com.sec.android.app.myfiles -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 sleep 4; shot 90-desktop-windows
+# Takeover key verification: META_LEFT(117) drawer, APP_SWITCH(187) recents, HOME(3)
+"$EMU" -help 2>&1 | grep -i "fullscreen" >> "$LOG" || echo "fullscreen flag NOT in emulator -help" >> "$LOG"
+"$ADB" shell input keyevent 117; sleep 3; shot 91-key-meta-drawer
+"$ADB" shell input keyevent 187; sleep 3; shot 92-key-recents
+"$ADB" shell input keyevent 3; sleep 3; shot 93-key-home
 "$ADB" shell getprop ro.product.model >> "$LOG"
 "$ADB" shell getprop ro.build.fingerprint >> "$LOG"
 "$ADB" emu kill 2>/dev/null || kill $EMU_PID 2>/dev/null || true
