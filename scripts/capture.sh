@@ -92,6 +92,23 @@ PY
   return 1
 }
 
+
+dismiss_anr() {
+  local i
+  for i in 1 2 3 4 5; do
+    adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
+    adb pull /sdcard/window_dump.xml /tmp/window_dump.xml >/dev/null 2>&1 || true
+    if grep -q "isn't responding" /tmp/window_dump.xml 2>/dev/null; then
+      echo "ANR dialog present (attempt $i), dismissing" >> "$TAPS"
+      tap_text "Wait" "anr-wait" || tap_text "Close app" "anr-close" || true
+      sleep 4
+    else
+      return 0
+    fi
+  done
+  echo "ANR dialog still present after retries" >> "$TAPS"
+}
+
 dismiss_anr
 shot 01-launch.png
 dump_ui dump-control.xml
