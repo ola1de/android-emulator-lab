@@ -20,12 +20,14 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "emulator" "build-tools;37.0.0" >/dev/null
       - name: Harvest S26 components
-        run: bash s26/harvest.sh 2>&1 | tail -n 100
+        run: |
+          bash s26/harvest.sh > harvest.log 2>&1 || { tail -n 120 harvest.log; exit 1; }
+          tail -n 40 harvest.log
       - name: Download base + build image
         run: |
           mkdir -p s26/base
           curl -sL -o s26/base/x86_64-37.0_r08.zip https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip
-          cd s26 && bash build-laptop-image.sh 2>&1 | tail -n 60
+          cd s26 && { bash build-laptop-image.sh > build.log 2>&1 || { tail -n 80 build.log; exit 1; }; } && tail -n 30 build.log
           ls -lh build/out/system-images/android-37.0/google_apis/x86_64/
       - name: Install image + create AVD
         run: |
