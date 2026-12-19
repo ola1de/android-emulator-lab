@@ -76,6 +76,17 @@ putP() { # src dest [ctx]
 mkdirP() { dbgP "mkdir $1"; dbgP "sif $1 mode 040755"; dbgP "ea_set -f $WORKABS/ctx/system_file $1 security.selinux"; }
 
 echo "== 3. Tab apps -> product/priv-app =="
+# Samsung Settings: generate the sharedUserId-stripped patched variant from
+# the harvested SecSettings (113MB - too large to commit; patch in-build).
+mkdir -p patched
+if [ ! -f patched/com.android.settings.apk ] && [ -f assets/apks/com.android.settings/SecSettings.apk ]; then
+  BT=$(ls -d ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/*/ 2>/dev/null | tail -1)
+  if [ -n "$BT" ] && [ -f tools/patch_apk.py ]; then
+    PATCH_ZIPALIGN=$BT/zipalign PATCH_APKSIGNER=$BT/apksigner python3 tools/patch_apk.py assets/apks/com.android.settings/SecSettings.apk patched/com.android.settings.apk || echo "SecSettings patch FAILED"
+  else
+    echo "SecSettings patch skipped: build-tools or tools/patch_apk.py missing"
+  fi
+fi
 # sharedUserId guard: Samsung packages declaring stock platform shared users
 # (android.uid.system/shared/calendar/...) with Samsung certs fatal at boot
 # (run23: shared-user signature mismatch). Skip them unless a patched/
