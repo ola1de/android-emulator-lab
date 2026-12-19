@@ -166,7 +166,7 @@ cat assets/core-packages.txt
 # Tab dir names differ (ClockPack_v80, GalaxyApps_Tablet, ...), so match by
 # package, not directory. Also covers SBrowser/Notes/SmartThings preloads.
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
-WANT="com.sec.android.app.clockpackage com.samsung.android.calendar com.sec.android.app.popupcalculator com.samsung.android.app.notes com.sec.android.app.sbrowser com.sec.android.app.voicenote com.samsung.android.app.reminder com.samsung.android.app.tips com.samsung.android.oneconnect com.sec.android.app.samsungapps com.samsung.android.game.gametools com.samsung.android.themestore com.google.android.callcore com.samsung.android.app.paynow com.samsung.android.service.stplatform"
+WANT="com.sec.android.app.clockpackage com.samsung.android.app.clockpack com.samsung.android.calendar com.sec.android.app.popupcalculator com.samsung.android.app.notes com.sec.android.app.sbrowser com.sec.android.app.voicenote com.samsung.android.app.reminder com.samsung.android.app.tips com.samsung.android.oneconnect com.sec.android.app.samsungapps com.samsung.android.game.gametools com.samsung.android.themestore com.google.android.callcore com.samsung.android.app.paynow com.samsung.android.service.stplatform"
 echo "-- package scan for core apps --"
 find fw/tree -name "*.apk" | while IFS= read -r F; do
   PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
@@ -208,10 +208,25 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
   ls fw/cscx
   for img in fw/cscx/*.img.lz4; do
     [ -f "$img" ] || continue
-    lz4 -dc "$img" > fw/csc.img 2>/dev/null || continue
-    fsck.erofs --extract=fw/csctree fw/csc.img >/dev/null 2>&1 || { mkdir -p fw/cscmnt; sudo mount -o loop,ro fw/csc.img fw/cscmnt 2>/dev/null && cp -r fw/cscmnt/. fw/csctree/ 2>/dev/null; sudo umount fw/cscmnt 2>/dev/null || true; }
+    base=$(basename "$img" .img.lz4)
+    echo "csc image: $base"
+    lz4 -dc "$img" > fw/csc.img 2>/dev/null || { echo "lz4 fail $base"; continue; }
+    mkdir -p "fw/csctree/$base"
+    if fsck.erofs --extract="fw/csctree/$base" fw/csc.img > "fw/csc-$base.log" 2>&1; then
+      echo "erofs ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
+    else
+      mkdir -p fw/cscmnt
+      if sudo mount -o loop,ro fw/csc.img fw/cscmnt 2>>"fw/csc-$base.log"; then
+        sudo cp -r fw/cscmnt/. "fw/csctree/$base/" 2>/dev/null || true
+        sudo umount fw/cscmnt || true
+        echo "mount ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
+      else
+        echo "extract FAIL $base"; tail -3 "fw/csc-$base.log" || true
+      fi
+    fi
     rm -f fw/csc.img
   done
+  echo "-- csc apk inventory --"; find fw/csctree -name "*.apk" | head -60
   find fw/csctree -name "*.apk" | while IFS= read -r F; do
     PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
     case " $WANT " in *" $PKG "*) ;; *) continue;; esac
