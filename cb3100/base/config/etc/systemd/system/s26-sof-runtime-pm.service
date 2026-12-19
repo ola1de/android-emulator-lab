@@ -1,5 +1,5 @@
 [Unit]
-Description=S26 Fleex SOF runtime-PM fix (sof-glkda7219max)
+Description=Tab Fleex SOF runtime-PM fix (sof-glkda7219max)
 After=sound.target systemd-udev-settle.service
 Before=greetd.service display-manager.service
 Wants=sound.target
