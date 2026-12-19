@@ -1,0 +1,49 @@
+#!/bin/sh
+# s26-lab-ready — LAB_MODE only. Prints CB3100_READY to the serial
+# console once the kiosk session is up and Waydroid adb is reachable,
+# per the lab contract (build/lab/LAB-PLAN.md). Also forwards guest
+# TCP 5555 to the Waydroid container's adb (QEMU hostfwd targets the
+# guest port; the container listens on its own IP).
+set -u
+
+log() { echo "[s26-lab-ready] $*"; }
+
+# Wait for the kiosk compositor (cage) or fallback session.
+i=0
+while [ "$i" -lt 120 ]; do
+    if pgrep -x cage >/dev/null 2>&1 || pgrep -x labwc >/dev/null 2>&1; then
+        break
+    fi
+    sleep 2; i=$((i + 1))
+done
+log "session process seen after $((i * 2))s"
+
+# Wait for Android boot + adb.
+i=0
+ADB_OK=0
+while [ "$i" -lt 180 ]; do
+    v=$(waydroid shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+    if [ "$v" = "1" ]; then
+        ADB_OK=1
+        break
+    fi
+    sleep 3; i=$((i + 1))
+done
+log "boot_completed=${v:-?} after $((i * 3))s"
+
+# Forward guest 5555 -> container adb (container IP from waydroid status).
+CIP=$(waydroid status 2>/dev/null | awk -F': *' '/IP address/ {print $2}' | tr -d '\r')
+if [ -n "${CIP:-}" ] && command -v socat >/dev/null 2>&1; then
+    socat TCP-LISTEN:5555,fork,reuseaddr "TCP:${CIP}:5555" &
+    log "adb forward guest:5555 -> ${CIP}:5555 (socat pid $!)"
+else
+    log "adb forward not started (container IP '${CIP:-}' or socat missing); ssh tunnel fallback applies"
+fi
+
+if [ "$ADB_OK" = "1" ]; then
+    echo "CB3100_READY" > /dev/ttyS0 2>/dev/null || true
+    echo "CB3100_READY" > /dev/console 2>/dev/null || true
+    log "CB3100_READY emitted"
+else
+    log "Android not ready; CB3100_READY withheld (harness ssh/frame fallbacks apply)"
+fi
