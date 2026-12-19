@@ -47,18 +47,20 @@ jobs:
           IMG=$ANDROID_HOME/system-images/android-37.0/google_apis/x86_64
           mkdir -p "$IMG"
           cp -r s26/build/out/system-images/android-37.0/google_apis/x86_64/* "$IMG"/
-          mkdir -p $HOME/.android/avd/s26.avd
-          cat > $HOME/.android/avd/s26.ini <<INI
+          for spec in "tab:1920:1080:240:Galaxy Tab S12 Ultra Desktop" "tabtablet:2560:1600:320:Galaxy Tab S12 Ultra"; do
+            IFS=: read -r name w h dens disp <<< "$spec"
+            mkdir -p $HOME/.android/avd/$name.avd
+            cat > $HOME/.android/avd/$name.ini <<INI
           avd.ini.encoding=UTF-8
-          path=$HOME/.android/avd/s26.avd
-          path.rel=avd/s26.avd
+          path=$HOME/.android/avd/$name.avd
+          path.rel=avd/$name.avd
           target=android-37.0
           INI
-          cat > $HOME/.android/avd/s26.avd/config.ini <<INI
-          AvdId=s26
+            cat > $HOME/.android/avd/$name.avd/config.ini <<INI
+          AvdId=$name
           PlayStore.enabled=false
           abi.type=x86_64
-          avd.ini.displayname=Galaxy S26
+          avd.ini.displayname=$disp
           avd.ini.encoding=UTF-8
           disk.dataPartition.size=16G
           hw.accelerometer=yes
@@ -72,9 +74,9 @@ jobs:
           hw.gpu.enabled=yes
           hw.gpu.mode=swiftshader_indirect
           hw.keyboard=yes
-          hw.lcd.density=420
-          hw.lcd.height=2340
-          hw.lcd.width=1080
+          hw.lcd.density=$dens
+          hw.lcd.height=$h
+          hw.lcd.width=$w
           hw.mainKeys=no
           hw.ramSize=4096
           hw.sdCard=yes
@@ -85,6 +87,7 @@ jobs:
           target=android-37.0
           vm.heapSize=512
           INI
+          done
           $ANDROID_HOME/emulator/emulator -list-avds
       - name: Boot + screenshot test
         timeout-minutes: 30
