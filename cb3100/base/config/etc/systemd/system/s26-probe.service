@@ -1,0 +1,15 @@
+[Unit]
+Description=S26 per-PC hardware probe and stick speed classification
+After=local-fs.target systemd-udevd.service
+Before=greetd.service
+# Fast path is a few seconds; the one-time stick benchmark is internally
+# capped (~45 s) so this unit can never block boot beyond the timeout.
+TimeoutStartSec=55
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/s26-probe
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
