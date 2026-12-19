@@ -250,7 +250,8 @@ python3 gh_lab_cb3100.py logs <run_id> ./runs/<run_id>/job.log
 |---|---|---|---|---|
 | 2026-12-19 07:35 | 50455145535 | smoke (v1) | job success, **smoke evidence INVALID** | Personal shot inspection: all 4 PNGs identical (md5 df1b5a35…) — Debian 13 GRUB menu, Linux never booted. v1 accepted a non-blank GRUB frame as boot proof and never pressed Enter. Screendump plumbing itself proven (real GRUB frame captured). Fixed in v2: GRUB sendkey driving + frame-progression pass criteria (settled hash ≠ GRUB hash) + USB boot path. v1 `smoke_pass=1` is retracted. |
 | 2026-12-19 | — | repo check | access OK | Repo public, `main`; workflows `emulator.yml`, `s26-laptop-test` (PC builder, untouched); `cb3100/` was free. |
-| _v2 smoke pending_ | | | | |
+| 2026-12-19 07:43 | 50455876863 | smoke (v2 first dispatch) | job failure | Harness bug: smoke attached the exFAT shared disk before it was created (full-mode-only creation) → QEMU start failure. Fixed by existence-guarding all lab-disk attachments; verdicts.json still produced. |
+| 2026-12-19 07:46 | 50456186471 | smoke (v2) | **PASS, personally verified** | USB-storage boot (xHCI, no cdrom fallback needed). Frame progression: GRUB (md5 df1b5a35…) → kernel transition → settled console (md5 0cfbeddb…). Settled shot inspected: Debian GNU/Linux 13 live, auto-login `user@debian`, kernel 6.12.117+deb13. boot_to_ready_s=136 (polling granularity included). Harness plumbing proven: KVM, OVMF, USB boot, GRUB sendkey driving, screendump, frame-progression verdicts, artifact upload. |
 
 ## Open items / blockers
 
@@ -260,8 +261,14 @@ python3 gh_lab_cb3100.py logs <run_id> ./runs/<run_id>/job.log
   full-matrix verdicts that depend on ssh/pc-profile stay `unproven`
   until it lands. Harness is ready and records each gap by name.
 - **Base in repo**: in-workflow builds need `cb3100/base/` pushed to the
-  repo (base agent/coordinator action; lab driver refuses non-`cb3100/`
-  paths but base push is outside the lab remit). Until then dispatch
+  repo (coordinator pushes `cb3100/base/` + `cb3100/universal/` after the
+  universal agent completes; lab driver refuses non-`cb3100/` paths but
+  base push is outside the lab remit). Asset bundle IS in repo
+  (`cb3100/bundle/part-00..17`, sha256
+  `ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3`):
+  both jobs reassemble + verify per-part and whole-zip hashes, extract,
+  pass `S26_ASSET_BUNDLE_DIR` to the build, and derive the app list +
+  APK map from `placement.json` (21 packages). Until base lands, dispatch
   full mode with `image_url`/`image_artifact`.
 - **APK bundle**: full app sweep needs APKs via `apk_bundle_url` or
   `cb3100/apks/` (PC builder's `s26-core-apks` artifact is a source).
