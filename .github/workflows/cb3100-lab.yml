@@ -1,26 +1,28 @@
 name: cb3100-lab
 
-# Dell Chromebook 3100 (cb3100) S26 lab: boot a Debian live image in QEMU/KVM
-# to a Wayland kiosk running Waydroid Android fullscreen, then per-Samsung-app
-# first-screen/crash screenshots.
+# Dell Chromebook 3100 (cb3100) S26 universal-USB lab: boot the S26 live
+# image in QEMU/KVM as a USB stick would boot (USB storage, squashfs +
+# persistence), prove live-mode Waydroid start, LUKS-encrypted persistence
+# (S26 Private) vs plain persistence (S26 Open) isolation, second-PC
+# portability simulation, Windows dual-OS coexistence, and per-app verdicts.
 #
 # Namespace: this workflow owns cb3100/ paths only. It never touches the PC
 # builder's s26/ paths or the s26-laptop-test workflow in this repo.
-# No real user accounts, no credentials in this file. Public repo only.
+# No real user accounts or secrets: the LUKS lab passphrase below is a
+# documented ephemeral lab value for a harness-created test volume. The
+# user's real passphrase is set by him at stick setup and never enters CI.
 #
-# Image sources (full mode, first match wins):
-#   1. image_url input        — direct download (iso/qcow2/raw, .gz/.xz ok)
-#   2. image_artifact input   — artifact name from image_run_id
-#   3. cb3100/base/build-image.sh in repo — built here with the Waydroid OTA
-#      inputs below; must leave its image under cb3100/base/out/
-# Smoke mode ignores all three and boots a stock Debian live ISO, proving
-# the harness itself (QEMU + KVM + screendump) works end to end.
+# Jobs: build-image (only when full mode must build from cb3100/base/)
+# feeds the lab job as an artifact, keeping each job <= 120 min.
+# Image sources for the lab job (first match wins):
+#   smoke: stock Debian live ISO (harness proof)
+#   full:  image_url -> image_artifact+image_run_id -> build-image artifact
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "smoke = stock Debian live ISO harness proof; full = cb3100 image + Waydroid + apps"
+        description: "smoke = stock Debian live ISO harness proof; full = S26 image + universal matrix"
         type: choice
         options: [smoke, full]
         default: smoke
@@ -36,6 +38,16 @@ on:
         description: "Run ID that produced image_artifact. Empty = skip."
         type: string
         default: ""
+      profile_matrix:
+        description: "a-only = Fleex profile + apps; a-b = + Open isolation + second-PC sim; full = + wrong-pass reboot, no-persistence, safe-graphics, fallthrough"
+        type: choice
+        options: [a-only, a-b, full]
+        default: full
+      boot_via:
+        description: "Boot device for the stick image (usb mirrors real stick boot)"
+        type: choice
+        options: [usb, virtio]
+        default: usb
       waydroid_ota_system:
         description: "WayDroid-ATV system OTA URL (swap A15/A16 here, no workflow edit needed)"
         type: string
@@ -57,14 +69,59 @@ on:
         description: "Optional URL to a zip of <package>.apk files (else cb3100/apks/ in repo is used)"
         type: string
         default: ""
-      qemu_gpu:
-        description: "QEMU display device (virtio-gpu-pci is headless-safe; std is the fallback)"
-        type: choice
-        options: [virtio-gpu-pci, std, virtio-vga]
-        default: virtio-gpu-pci
+      luks_lab_passphrase:
+        description: "Ephemeral LAB-ONLY passphrase for the harness-created LUKS test volume (never a user secret)"
+        type: string
+        default: "cb3100-lab-pass"
 
 jobs:
+  build-image:
+    if: inputs.mode == 'full' && inputs.image_url == '' && inputs.image_artifact == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h / | tail -1
+      - name: Cache Android image downloads
+        uses: actions/cache@v4
+        with:
+          path: cb3100/base/work/downloads
+          key: cb3100-android-dl-${{ hashFiles('cb3100/base/build-image.sh') }}-${{ inputs.system_type }}
+      - name: Build S26 live image (LAB_MODE)
+        env:
+          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
+          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
+          SYSTEM_TYPE: ${{ inputs.system_type }}
+          LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
+        run: |
+          set -uo pipefail
+          if [ ! -f cb3100/base/build-image.sh ]; then
+            echo "cb3100/base/build-image.sh not in repo — push the base build (cb3100/base/) or dispatch with image_url/image_artifact"
+            exit 1
+          fi
+          case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
+          echo "ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1"
+          cd cb3100/base
+          LAB_MODE=1 LAB_TWO_VERSION=1 ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+            S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
+            WAYDROID_OTA_SYSTEM="$WAYDROID_OTA_SYSTEM" WAYDROID_OTA_VENDOR="$WAYDROID_OTA_VENDOR" \
+            bash build-image.sh > build-image.log 2>&1 || { tail -n 150 build-image.log; exit 1; }
+          tail -n 40 build-image.log
+          ls -lh out/
+      - name: Upload built image
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb3100-built-image
+          path: cb3100/base/out/
+          if-no-files-found: error
+          retention-days: 14
+
   lab:
+    needs: build-image
+    if: always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -83,12 +140,13 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
           df -h / | tail -1
 
-      - name: Install QEMU + tools
+      - name: Install QEMU + lab tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk mtools dosfstools grub-efi-amd64-bin
           qemu-system-x86_64 --version | head -1
           adb version | head -1
+          cryptsetup --version | head -1
           ls /usr/share/OVMF/ 2>/dev/null || echo "no OVMF dir (BIOS fallback will be used)"
 
       - name: Cache smoke ISO
@@ -98,7 +156,14 @@ jobs:
           path: cb3100-image.iso
           key: cb3100-debian-live-standard-v1
 
-      - name: Download image artifact (if requested)
+      - name: Download built image (same run)
+        if: inputs.mode == 'full' && inputs.image_url == '' && inputs.image_artifact == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cb3100-built-image
+          path: cb3100-built-image
+
+      - name: Download image artifact (cross-run, if requested)
         if: inputs.mode == 'full' && inputs.image_artifact != '' && inputs.image_run_id != ''
         uses: actions/download-artifact@v4
         with:
@@ -111,9 +176,6 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           IMAGE_URL: ${{ inputs.image_url }}
-          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
-          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
-          SYSTEM_TYPE: ${{ inputs.system_type }}
         run: |
           set -uo pipefail
           mkdir -p cb3100-out/logs
@@ -130,7 +192,6 @@ jobs:
             fi
             IMG="$PWD/cb3100-image.iso"
           elif [ -n "$IMAGE_URL" ]; then
-            echo "downloading image_url"
             curl -L --fail -o cb3100-image.download "$IMAGE_URL"
             case "$IMAGE_URL" in
               *.gz)  gzip -dc cb3100-image.download > cb3100-image.bin ;;
@@ -138,24 +199,17 @@ jobs:
               *)     mv cb3100-image.download cb3100-image.bin ;;
             esac
             IMG="$PWD/cb3100-image.bin"
-          elif [ -d cb3100-artifact-image ]; then
-            IMG=$(find cb3100-artifact-image -type f \( -name '*.qcow2' -o -name '*.img' -o -name '*.raw' -o -name '*.iso' \) | head -1)
+          else
+            for d in cb3100-artifact-image cb3100-built-image; do
+              [ -d "$d" ] || continue
+              IMG=$(find "$d" -type f \( -name '*.iso' -o -name '*.qcow2' -o -name '*.img' -o -name '*.raw' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
+              [ -n "$IMG" ] && break
+            done
             [ -n "$IMG" ] && IMG="$PWD/$IMG"
             echo "artifact image: $IMG"
-          elif [ -f cb3100/base/build-image.sh ]; then
-            echo "building image via cb3100/base/build-image.sh"
-            echo "  WAYDROID_OTA_SYSTEM=$WAYDROID_OTA_SYSTEM"
-            echo "  WAYDROID_OTA_VENDOR=$WAYDROID_OTA_VENDOR"
-            echo "  SYSTEM_TYPE=$SYSTEM_TYPE"
-            ( cd cb3100/base && bash build-image.sh ) > cb3100-out/logs/build-image.log 2>&1 \
-              || { tail -n 120 cb3100-out/logs/build-image.log; exit 1; }
-            tail -n 40 cb3100-out/logs/build-image.log
-            IMG=$(find cb3100/base/out -type f \( -name '*.qcow2' -o -name '*.img' -o -name '*.raw' -o -name '*.iso' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
-            [ -n "$IMG" ] && IMG="$PWD/$IMG"
-            echo "built image: $IMG"
           fi
           if [ -z "$IMG" ] || [ ! -f "$IMG" ]; then
-            echo "NO IMAGE: full mode needs image_url, image_artifact+image_run_id, or cb3100/base/build-image.sh"
+            echo "NO IMAGE: full mode needs image_url, image_artifact+image_run_id, or a successful build-image job"
             exit 1
           fi
           ls -lh "$IMG"
@@ -169,19 +223,20 @@ jobs:
           mkdir -p cb3100/apks
           curl -L --fail -o /tmp/apks.zip "$APK_BUNDLE_URL"
           unzip -o -q /tmp/apks.zip -d cb3100/apks
-          find cb3100/apks -name '*.apk' | head -50
           echo "apk count: $(find cb3100/apks -name '*.apk' | wc -l)"
 
-      - name: Boot + test
-        timeout-minutes: 100
+      - name: Boot + test (universal matrix)
+        timeout-minutes: 110
         env:
           MODE: ${{ inputs.mode }}
+          PROFILE_MATRIX: ${{ inputs.profile_matrix }}
+          BOOT_VIA: ${{ inputs.boot_via }}
           APP_LIST: ${{ inputs.app_list }}
           APK_DIR: cb3100/apks
           WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
           WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
           SYSTEM_TYPE: ${{ inputs.system_type }}
-          QEMU_GPU: ${{ inputs.qemu_gpu }}
+          LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
           OUT_DIR: cb3100-out
         run: bash cb3100/lab/lab-test.sh
 
