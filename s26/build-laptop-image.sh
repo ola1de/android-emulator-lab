@@ -140,6 +140,20 @@ for i in z.infolist():
         print("arsc data offset mod4:", (i.header_offset+hdr)%4, "compress_type:", i.compress_type)
 print("wallpaper replaced:", replaced)
 PY
+# The zip rewrite strips the APK signing block; PackageManager refuses to
+# scan an unsigned framework-res (run19: "No APK Signature Scheme v2
+# signature" -> android package missing -> system_server NPE loop).
+# google_apis images are AOSP-testkey platform-signed; re-sign with testkey
+# after verifying the stock cert really is the testkey.
+APKSIGNER=$(command -v apksigner || ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/apksigner 2>/dev/null | tail -1)
+[ -n "$APKSIGNER" ] || { echo "apksigner not found (install Android build-tools)"; exit 1; }
+debugfs -R "dump /system/framework/framework-res.apk $WORK/framework-res.stock.apk" "$SYSIMG" >/dev/null 2>&1
+STOCKCERT=$("$APKSIGNER" verify --print-certs "$WORK/framework-res.stock.apk" 2>/dev/null | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}')
+echo "stock framework-res cert: $STOCKCERT"
+[ "$STOCKCERT" = "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc" ] || { echo "stock framework-res is NOT testkey-signed; refusing to re-sign"; exit 1; }
+"$APKSIGNER" sign --key keys/testkey.pk8 --cert keys/testkey.x509.pem --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$WORK/framework-res.signed.apk" "$WORK/framework-res.apk"
+"$APKSIGNER" verify --print-certs "$WORK/framework-res.signed.apk" | head -3
+mv "$WORK/framework-res.signed.apk" "$WORK/framework-res.apk"
 putS "$WORK/framework-res.apk" "/system/framework/framework-res.apk"
 
 echo "== 7. Samsung framework graft (system) =="
