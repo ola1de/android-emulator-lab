@@ -180,6 +180,26 @@ done
 sort -u assets/core-packages.txt -o assets/core-packages.txt
 for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "ap-core MISSING $p"; done
 cat assets/core-packages.txt
+# Harvest-all Samsung apps: Tab core apps (Clock/Calendar/Calculator/Notes/
+# Browser/Voice/Reminder/Tips) live outside the curated paths and USERDATA.
+# Scan every APK in the AP trees; take Samsung packages not already harvested,
+# skipping Knox/payment/factory/hardware-bound components.
+echo "-- harvest-all Samsung packages --"
+SKIP="com.samsung.android.knox com.samsung.knox com.samsung.android.spay com.samsung.android.spayfw com.samsung.android.authfw com.samsung.android.fota com.samsung.android.diagmonagent com.sec.android.diagmonagent com.samsung.android.factory com.sec.factory com.samsung.android.kgclient com.samsung.android.knoxguard com.samsung.android.knoxanalytics com.samsung.android.essagent com.samsung.android.fmm com.samsung.android.mcfds com.samsung.android.cmh com.samsung.android.devicediagnostics com.samsung.android.devicequalityagent com.samsung.android.app.telephonyui.esimclient"
+: > assets/samsung-packages.txt
+find fw/tree -name "*.apk" | while IFS= read -r F; do
+  PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
+  case "$PKG" in com.samsung.*|com.sec.*) ;; *) continue;; esac
+  case " $SKIP " in *" $PKG "*) continue;; esac
+  case "$PKG" in *knox*|*spay*|*factory*|*diagmon*) continue;; esac
+  echo "$PKG" >> assets/samsung-packages.txt
+  if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+    mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+    echo "samsung-all: $PKG <- $F"
+  fi
+done
+sort -u assets/samsung-packages.txt -o assets/samsung-packages.txt
+wc -l assets/samsung-packages.txt; ls assets/apks | wc -l
 # CSC preload scan: Samsung core apps may ship in the CSC image preloads.
 if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
   echo "-- CSC preload scan --"
