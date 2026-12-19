@@ -92,10 +92,12 @@ open(p,'w').write(x)
 PY
 putS "$WORK/fonts.xml" "/system/etc/fonts.xml"
 
-echo "== 5. media: audio + bootanimation (system) =="
-for f in assets/media/audio/ringtones/SoundTheme/Galaxy/*.ogg; do putS "$f" "/system/media/audio/ringtones/$(basename "$f")"; done
-for f in assets/media/audio/notifications/SoundTheme/Galaxy/*.ogg; do putS "$f" "/system/media/audio/notifications/$(basename "$f")"; done
-for f in assets/media/audio/ui/*.ogg; do putS "$f" "/system/media/audio/ui/$(basename "$f")"; done
+echo "== 5. media: audio (product) + bootanimation =="
+# Stock google_apis has no /system/media; audio lives in product /media/audio.
+for f in assets/media/audio/ringtones/SoundTheme/Galaxy/*.ogg; do putP "$f" "/media/audio/ringtones/$(basename "$f")"; done
+for f in assets/media/audio/notifications/SoundTheme/Galaxy/*.ogg; do putP "$f" "/media/audio/notifications/$(basename "$f")"; done
+for f in assets/media/audio/ui/*.ogg; do putP "$f" "/media/audio/ui/$(basename "$f")"; done
+dbgS "mkdir /system/media"; dbgS "sif /system/media mode 040755"; dbgS "ea_set -f $WORKABS/ctx/system_file /system/media security.selinux"
 putS assets/bootanim/bootanimation.zip "/system/media/bootanimation.zip"
 dbgP "mkdir /media"; dbgP "ea_set -f $WORKABS/ctx/system_file /media security.selinux"
 putP assets/bootanim/bootanimation.zip "/media/bootanimation.zip"
