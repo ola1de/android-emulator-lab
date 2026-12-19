@@ -492,20 +492,57 @@ class RSAPublicKey(object):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE)
       else:
-        p = subprocess.Popen(
-            ['openssl', 'rsautl', '-sign', '-inkey', self.key_path, '-raw'],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE)
-      (pout, perr) = p.communicate(padding_and_hash)
-      retcode = p.wait()
+        # OpenSSL 3 rsautl -raw no longer performs the raw RSA operation
+        # avbtool expects (it re-pads), producing signatures libavb rejects.
+        # Do the raw RSA private operation in pure Python instead.
+        signature = _rsa_raw_sign(self.key_path, padding_and_hash)
+        pout, perr = signature, b''
+      retcode = 0 if signature else 1
       if retcode != 0:
         raise AvbError('Error signing: {}'.format(perr))
-      signature = pout
     if len(signature) != algorithm.signature_num_bytes:
       raise AvbError('Error signing: Invalid length of signature')
     return signature
 
+
+
+def _der_read_len(data, i):
+  b = data[i]; i += 1
+  if b < 0x80: return b, i
+  n = b & 0x7f
+  return int.from_bytes(data[i:i+n], 'big'), i + n
+
+def _der_ints(data):
+  # Parse a DER SEQUENCE of INTEGERs (RSAPrivateKey) into a list of ints.
+  assert data[0] == 0x30
+  ln, i = _der_read_len(data, 1)
+  end = i + ln
+  ints = []
+  while i < end:
+    assert data[i] == 0x02
+    ln, j = _der_read_len(data, i + 1)
+    ints.append(int.from_bytes(data[j:j+ln], 'big'))
+    i = j + ln
+  return ints
+
+def _rsa_raw_sign(key_path, padded):
+  data = open(key_path, 'rb').read()
+  # PKCS#8: SEQUENCE { version, algId SEQUENCE, OCTET STRING(RSAPrivateKey) }
+  if data[0] == 0x30:
+    ln, i = _der_read_len(data, 1)
+    # skip version INTEGER
+    ln, j = _der_read_len(data, i + 1); i = j + ln
+    # skip algId SEQUENCE
+    ln, j = _der_read_len(data, i + 1); i = j + ln
+    if data[i] == 0x04:
+      ln, j = _der_read_len(data, i + 1)
+      data = data[j:j+ln]
+  ints = _der_ints(data)
+  n, d = ints[1], ints[3]
+  k = (n.bit_length() + 7) // 8
+  assert len(padded) == k, (len(padded), k)
+  sig = pow(int.from_bytes(padded, 'big'), d, n)
+  return sig.to_bytes(k, 'big')
 
 def lookup_algorithm_by_type(alg_type):
   """Looks up algorithm by type.
