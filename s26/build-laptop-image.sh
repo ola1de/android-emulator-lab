@@ -176,6 +176,26 @@ for d in assets/apks/*/; do
   for apk in "$d"*.apk; do putP "$apk" "/priv-app/$name/$(basename "$apk")"; done
 done
 
+echo "== 3b. Samsung Settings replaces stock SettingsGoogle =="
+# Stock com.android.settings = /system_ext/priv-app/SettingsGoogle. When the
+# patched (sharedUserId-stripped, testkey) SecSettings is installed into
+# product priv-app above, remove the stock copy so Samsung Settings is the
+# only com.android.settings. debugfs rm of absent paths is harmless.
+if [ -f patched/com.android.settings.apk ]; then
+  SYSEXTIMG="$WORK/lp/system_ext.img"
+  if [ -f "$SYSEXTIMG" ]; then
+    debugfs -w -R "rm /priv-app/SettingsGoogle/SettingsGoogle.apk" "$SYSEXTIMG" >/dev/null 2>&1 || true
+    debugfs -w -R "rm /system_ext/priv-app/SettingsGoogle/SettingsGoogle.apk" "$SYSEXTIMG" >/dev/null 2>&1 || true
+    echo "stock SettingsGoogle removal attempted (system_ext)"
+  fi
+  dbgS "rm /system/priv-app/Settings/Settings.apk"
+  dbgS "rm /system/priv-app/SettingsGoogle/SettingsGoogle.apk"
+  dbgP "rm /priv-app/Settings/Settings.apk"
+  dbgP "rm /priv-app/SettingsGoogle/SettingsGoogle.apk"
+else
+  echo "no patched SecSettings yet - stock SettingsGoogle stays (AOSP Settings)"
+fi
+
 echo "== 4. fonts + fonts.xml (system) =="
 for f in assets/fonts/*.ttf; do putS "$f" "/system/fonts/$(basename "$f")"; done
 debugfs -R "dump /system/etc/fonts.xml $WORK/fonts.xml" "$SYSIMG" 2>/dev/null
@@ -380,13 +400,14 @@ putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
 # Identity from harvested Tab firmware (assets/identity.txt), Tab S12 Ultra defaults.
-ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx
+ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx; ID_ONEUI=90000
 if [ -f assets/identity.txt ]; then
   v=$(grep -m1 '^ro.product.model=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_MODEL=$v
   v=$(grep -m1 '^ro.product.device=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_DEVICE=$v
   v=$(grep -m1 '^ro.product.name=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_NAME=$v
+  v=$(grep -m1 '^ro.build.version.oneui=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_ONEUI=$v
 fi
-echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME"
+echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME oneui=$ID_ONEUI"
 export ID_MODEL ID_DEVICE ID_NAME
 debugfs -R "dump /system/build.prop $WORK/sys-build.prop" "$SYSIMG" 2>/dev/null
 cat >> "$WORK/sys-build.prop" <<EOF
@@ -395,7 +416,7 @@ ro.product.system.manufacturer=samsung
 ro.product.system.model=$ID_MODEL
 ro.product.system.name=$ID_NAME
 ro.product.system.device=$ID_DEVICE
-ro.build.version.oneui=90000
+ro.build.version.oneui=$ID_ONEUI
 ro.build.version.sep=180000
 ro.config.ringtone=ACH_Over_the_Horizon_2026.ogg
 ro.config.notification_sound=ACH_Galaxy_Bells.ogg
