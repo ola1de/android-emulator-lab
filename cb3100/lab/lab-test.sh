@@ -365,10 +365,10 @@ start_qemu() {
     # Open session must leave the LUKS volume sealed; Private session must
     # not mount Open's volume as its persistence.
     if [ "$persist" != "none" ]; then
-      args+=(-drive "file=$PERSIST_PLAIN,format=raw,if=none,id=persistplain" -device "usb-storage,drive=persistplain,removable=true")
-      args+=(-drive "file=$PERSIST_LUKS,format=raw,if=none,id=persistluks" -device "usb-storage,drive=persistluks,removable=true")
+      [ -f "$PERSIST_PLAIN" ] && args+=(-drive "file=$PERSIST_PLAIN,format=raw,if=none,id=persistplain" -device "usb-storage,drive=persistplain,removable=true")
+      [ -f "$PERSIST_LUKS" ] && args+=(-drive "file=$PERSIST_LUKS,format=raw,if=none,id=persistluks" -device "usb-storage,drive=persistluks,removable=true")
     fi
-    args+=(-drive "file=$SHARED_IMG,format=raw,if=none,id=shared" -device "usb-storage,drive=shared,removable=true")
+    [ -f "$SHARED_IMG" ] && args+=(-drive "file=$SHARED_IMG,format=raw,if=none,id=shared" -device "usb-storage,drive=shared,removable=true")
   fi
   if [ "$withinternal" = "1" ]; then
     args+=(-drive "file=$INTERNAL_IMG,format=raw,if=virtio,bootindex=1")
