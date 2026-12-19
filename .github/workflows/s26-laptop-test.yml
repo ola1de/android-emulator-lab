@@ -34,6 +34,11 @@ jobs:
         run: |
           bash s26/harvest.sh > harvest.log 2>&1 || { tail -n 120 harvest.log; exit 1; }
           tail -n 40 harvest.log
+      - name: Preserve raw Tab framework jar
+        run: |
+          cp s26/assets/framework/samsung-framework.jar s26/raw-framework.jar
+          sha256sum s26/raw-framework.jar
+          cat s26/assets/identity.txt 2>/dev/null || echo "no identity.txt"
       - name: Show core packages
         run: cat s26/assets/core-packages.txt 2>/dev/null; ls s26/assets/apks | wc -l
       - name: Download base + build image
@@ -107,6 +112,7 @@ jobs:
             s26/assets/bootanim/
             s26/assets/floating_feature.xml
             s26/assets/identity.txt
+            s26/raw-framework.jar
             harvest.log
           if-no-files-found: warn
       - name: Upload screenshots
