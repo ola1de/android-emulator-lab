@@ -8,8 +8,8 @@ SAM=$ROOT/tools/samloader; chmod +x "$SAM"
 mkdir -p fw assets/apks assets/fonts assets/media/wallpapers assets/media/audio assets/framework assets/permissions assets/bootanim
 
 echo "== download firmware =="
-"$SAM" download --model SM-S942B --region ECT --select ap --out-dir fw/ap 2>&1 | tail -2
-"$SAM" download --model SM-S942B --region ECT --select userdata --out-dir fw/userdata 2>&1 | tail -2
+"$SAM" download --model SM-X946B --region EUX --select ap --out-dir fw/ap 2>&1 | tail -2
+"$SAM" download --model SM-X946B --region EUX --select userdata --out-dir fw/userdata 2>&1 | tail -2
 ls -lh fw/ap fw/userdata
 
 echo "== extract AP super =="
@@ -86,7 +86,18 @@ com.android.providers.calendar|system/priv-app/SamsungCalendarProvider/SamsungCa
 com.samsung.android.vexfwk.service|system/priv-app/vexfwk_service/vexfwk_service.apk
 com.samsung.android.cameraxservice|system/priv-app/sec_camerax_service/sec_camerax_service.apk
 com.samsung.android.smartcallprovider|system/priv-app/SmartCallProvider/SmartCallProvider.apk
+com.samsung.android.desktopmode|system/priv-app/DesktopMode/DesktopMode.apk
+com.sec.android.app.dexonpc|system/priv-app/DexOnPC/DexOnPC.apk
+com.samsung.android.app.notes|system/priv-app/SamsungNotes/SamsungNotes.apk
+com.samsung.android.spen.ime|system/app/SPenIME/SPenIME.apk
 LIST
+# Discovery fallback: Tab launcher dir name may differ from phone TouchWizHome_2017.
+if [ ! -f assets/apks/com.sec.android.app.launcher.apk ]; then
+  L=$(find fw/tree -iname "*TouchWizHome*.apk" -o -iname "*OneUIHome*.apk" | head -1)
+  [ -n "$L" ] && cp "$L" assets/apks/com.sec.android.app.launcher.apk && echo "launcher fallback <- $L"
+fi
+echo "-- priv-app inventory (for Tab adaptation) --"
+find fw/tree -path "*priv-app*" -name "*.apk" | sed 's|fw/tree/||' | sort | head -120
 
 echo "== harvest USERDATA core apps =="
 mkdir -p fw/udx fw/udtree
@@ -165,5 +176,26 @@ for j in semcontextservice.jar semextendedformat.jar semmediatranscoder.jar semw
 done
 cp $SYS/etc/permissions/com.samsung*.xml $SYS/etc/permissions/privapp-permissions-com.samsung*.xml $SYS/etc/permissions/com.sec*.xml assets/permissions/ 2>/dev/null || true
 cp $SYS/etc/floating_feature.xml assets/floating_feature.xml
+BP=$(grep -rl "^ro.product.model=SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1)
+[ -z "$BP" ] && BP=$SYS/build.prop
+echo "identity build.prop: $BP"
+grep -E "^(ro\.build\.fingerprint|ro\.product\.model|ro\.product\.device|ro\.product\.name|ro\.build\.id|ro\.build\.version\.incremental)=" "$BP" > assets/identity.txt 2>/dev/null || true
+cat assets/identity.txt
+# Preload discovery: Tab Notes / SBrowser / SmartThings may ship as product
+# preload apps rather than USERDATA core apps (Tab EUX has no USERDATA).
+for pat in SamsungNotes Notes40 SBrowser SmartThings; do
+  F=$(find fw/tree -iname "*$pat*.apk" | head -1)
+  if [ -n "$F" ]; then
+    PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1)
+    if [ -n "$PKG" ] && [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+      mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+      echo "$PKG" >> assets/core-packages.txt
+      echo "preload core: $PKG <- $F"
+    fi
+  else
+    echo "preload MISSING $pat"
+  fi
+done
+sort -u assets/core-packages.txt -o assets/core-packages.txt
 ls assets/apks/ | wc -l; ls assets/permissions/ | wc -l; du -sh assets
 echo HARVEST_DONE
