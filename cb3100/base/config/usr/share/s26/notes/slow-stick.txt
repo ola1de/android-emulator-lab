@@ -1,0 +1,13 @@
+Your USB stick measured slow in S26's speed check.
+
+This is about the stick and the USB port, not about S26 itself: cheap
+flash drives write small files very slowly, and an OS writes small files
+constantly. S26 has already adjusted (shorter animations, gentler
+background work), but boot, app installs and updates will still lag.
+
+For daily speed:
+- Use a fast USB 3 stick (or a USB SSD) in a USB 3 port, or
+- Install S26 on the computer's internal storage and keep this stick as
+  the portable copy.
+
+Your data is safe either way — it lives on this stick.
