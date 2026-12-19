@@ -1,53 +1,67 @@
 name: cb3100-lab
 
-# Dell Chromebook 3100 (cb3100) S26 universal-USB lab — TWO ISO EDITIONS
-# (user pivot 19 Dec 2026 08:28 WAT, spec S26-Universal-USB-Spec-19Dec2026.md):
-#   S26-Private.iso — LUKS persistence (label s26priv), passphrase at boot.
-#   S26-Open.iso    — plain persistence (label s26open), no password.
-# Same S26 core; ONE edition on the stick at a time. This workflow builds
-# BOTH edition ISOs (matrix), then boots each edition's stick in QEMU/KVM
-# as a USB stick would boot (USB storage, squashfs + that edition's
-# persistence only), proves per-edition unlock/no-prompt behaviour, offline
-# readability contrast, per-edition app matrix, Open->Private migration via
-# backup/restore, second-PC portability simulation, and Windows dual-OS
-# coexistence. Per-edition verdicts are reported separately; combined-stick
-# (dual-partition) results are superseded and never deliverable evidence.
+# Dell Chromebook 3100 (cb3100) Tab universal-USB lab — TWO ISO EDITIONS
+# Tab re-base Route A (user 19 Dec 2026 08:35 WAT; spec
+# Tab-Universal-USB-Spec-19Dec2026.md): Galaxy Tab S12 Ultra software
+# (SM-X946B, X946BXXS3AZL3) for the Dell stick; S26 stays A56-only.
+#   Tab-Private.iso — LUKS persistence (label tabpriv), passphrase at boot.
+#   Tab-Open.iso    — plain persistence (label tabopen), no password.
+# Same Tab core; ONE edition on the stick at a time. This workflow builds
+# BOTH edition ISOs (matrix tab_open/tab_private), then boots each
+# edition's stick in QEMU/KVM as a USB stick would boot, Tab-Open FIRST
+# (user Dell order), proves per-edition unlock/no-prompt behaviour,
+# offline readability contrast, per-edition Tab app matrix, DeX window
+# behaviour at 1366x768, Open->Private migration via backup/restore,
+# second-PC portability simulation, and Windows dual-OS coexistence.
+# Verdict edition keys: editions.tab_open / editions.tab_private.
+# Smoke PASS 50456186471 remains core harness evidence.
 #
-# Namespace: this workflow owns cb3100/ paths only. It never touches the PC
-# builder's s26/ paths or the s26-laptop-test workflow in this repo.
+# Namespace: this workflow owns cb3100/ paths only. It never touches the
+# PC builder's s26/ paths or the s26-laptop-test workflow in this repo.
 # No real user accounts or secrets: the LUKS lab passphrase below is a
-# documented ephemeral lab value for harness-created test volumes (aligned
-# with base s26-lab-luks-setup). The user's real passphrase is set by him
-# at stick setup and never enters CI.
+# documented ephemeral lab value for harness-created test volumes
+# (aligned with base tab-lab-luks-setup). The user's real passphrase is
+# set by him at stick setup and never enters CI.
 #
-# Jobs: build-image matrix [private, open] (only when full mode must build
-# from cb3100/base/) feeds the lab job as artifacts
-# cb3100-image-private / cb3100-image-open, keeping each job <= 120 min.
-# Image sources for the lab job (first match wins, per edition):
-#   smoke: stock Debian live ISO (harness proof)
-#   full:  image_url_<edition> -> cross-run artifacts (image_run_id)
+# Tab asset bundle v2: cb3100/bundle-tab/part-* (+ parts.sha256 if the
+# coordinator ships one). The whole-zip sha256 is the
+# tab_bundle_sha256 input below — its default is a PLACEHOLDER and every
+# bundle step FAILS LOUDLY while the placeholder (or any non-64-hex
+# value) is in place. Coordinator: set the real hash (from
+# cb3100/bundle-tab/README) at dispatch.
+#
+# Jobs: build-image matrix [tab_open, tab_private] feeds the lab job as
+# artifacts cb3100-image-tab-open / cb3100-image-tab-private, keeping
+# each job <= 120 min. Image sources for the lab job (first match wins,
+# per edition):
+#   smoke: stock Debian live ISO (harness proof; no bundle needed)
+#   full:  image_url_tab_<edition> -> cross-run artifacts (image_run_id)
 #          -> same-run build-image artifacts
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "smoke = stock Debian live ISO harness proof; full = both S26 editions + per-edition matrix"
+        description: "smoke = stock Debian live ISO harness proof; full = both Tab editions + per-edition matrix"
         type: choice
         options: [smoke, full]
         default: smoke
-      image_url_private:
-        description: "Full mode: direct URL to S26-Private image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
+      image_url_tab_private:
+        description: "Full mode: direct URL to Tab-Private image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
         type: string
         default: ""
-      image_url_open:
-        description: "Full mode: direct URL to S26-Open image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
+      image_url_tab_open:
+        description: "Full mode: direct URL to Tab-Open image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
         type: string
         default: ""
       image_run_id:
-        description: "Run ID that produced cb3100-image-private/cb3100-image-open artifacts. Empty = same-run build or URLs."
+        description: "Run ID that produced cb3100-image-tab-private/cb3100-image-tab-open artifacts. Empty = same-run build or URLs."
         type: string
         default: ""
+      tab_bundle_sha256:
+        description: "COORDINATOR-SUPPLIED sha256 of the reassembled Tab bundle v2 zip (cb3100/bundle-tab/part-*). PLACEHOLDER default fails loudly — set the real hash from cb3100/bundle-tab/README before any full dispatch."
+        type: string
+        default: "COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256"
       profile_matrix:
         description: "a-only = per-edition Fleex boot + apps + offline; a-b = + reboot/wrong-pass + second-PC sim; full = + no-persistence, safe-graphics, fallback desktop, migration, fallthrough"
         type: choice
@@ -72,7 +86,7 @@ on:
         options: [VANILLA, GAPPS]
         default: VANILLA
       app_list:
-        description: "Comma-separated package names, or 'default' for the S26 core set"
+        description: "Comma-separated package names, or 'default' for the Tab slim set (placement.json wins when present)"
         type: string
         default: "default"
       apk_bundle_url:
@@ -80,19 +94,19 @@ on:
         type: string
         default: ""
       luks_lab_passphrase:
-        description: "Ephemeral LAB-ONLY passphrase for harness-created LUKS test volumes (never a user secret; default matches base s26-lab-luks-setup)"
+        description: "Ephemeral LAB-ONLY passphrase for harness-created LUKS test volumes (never a user secret; default matches base tab-lab-luks-setup)"
         type: string
         default: "lab-test-only"
 
 jobs:
   build-image:
-    if: inputs.mode == 'full' && inputs.image_url_private == '' && inputs.image_url_open == '' && inputs.image_run_id == ''
+    if: inputs.mode == 'full' && inputs.image_url_tab_private == '' && inputs.image_url_tab_open == '' && inputs.image_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        edition: [private, open]
+        edition: [tab_open, tab_private]
     steps:
       - uses: actions/checkout@v4
       - name: Free runner disk
@@ -104,28 +118,47 @@ jobs:
         with:
           path: cb3100/base/work/downloads
           key: cb3100-android-dl-${{ hashFiles('cb3100/base/build-image.sh') }}-${{ inputs.system_type }}
-      - name: Reassemble + verify S26 asset bundle
+      - name: Reassemble + verify Tab asset bundle v2
+        env:
+          TAB_BUNDLE_SHA256: ${{ inputs.tab_bundle_sha256 }}
         run: |
           set -uo pipefail
-          ls cb3100/bundle/
-          ( cd cb3100/bundle && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
-          cat cb3100/bundle/part-* > /tmp/s26-bundle.zip
-          echo "ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3  /tmp/s26-bundle.zip" | sha256sum -c - || { echo "bundle sha256 mismatch"; exit 1; }
+          # PLACEHOLDER GUARD: fail loudly until the coordinator supplies the
+          # real Tab bundle v2 hash (cb3100/bundle-tab/README).
+          case "$TAB_BUNDLE_SHA256" in
+            COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256|"")
+              echo "TAB BUNDLE HASH NOT SUPPLIED: tab_bundle_sha256 input is still the placeholder."
+              echo "Coordinator: push cb3100/bundle-tab/part-* + README, then dispatch with tab_bundle_sha256=<64-hex sha256 of reassembled zip>."
+              exit 1 ;;
+          esac
+          if ! printf '%s' "$TAB_BUNDLE_SHA256" | grep -qE '^[0-9a-fA-F]{64}$'; then
+            echo "TAB BUNDLE HASH INVALID: '$TAB_BUNDLE_SHA256' is not a 64-hex sha256. Refusing to build."
+            exit 1
+          fi
+          ls cb3100/bundle-tab/ || { echo "cb3100/bundle-tab/ not in repo — Tab bundle v2 not landed yet (coordinator supplies parts + README)"; exit 1; }
+          if [ -f cb3100/bundle-tab/parts.sha256 ]; then
+            ( cd cb3100/bundle-tab && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
+          else
+            echo "no parts.sha256 in cb3100/bundle-tab (whole-zip hash is the gate)"
+          fi
+          cat cb3100/bundle-tab/part-* > /tmp/tab-bundle.zip
+          echo "$TAB_BUNDLE_SHA256  /tmp/tab-bundle.zip" | sha256sum -c - || { echo "Tab bundle sha256 mismatch"; exit 1; }
           mkdir -p cb3100/base/bundle-extracted
-          unzip -o -q /tmp/s26-bundle.zip -d cb3100/base/bundle-extracted
+          unzip -o -q /tmp/tab-bundle.zip -d cb3100/base/bundle-extracted
           find cb3100/base/bundle-extracted -maxdepth 3 | head -60
           find cb3100/base/bundle-extracted -name placement.json | head -3
           echo "bundle apks: $(find cb3100/base/bundle-extracted -name '*.apk' | wc -l)"
-          # Resolve the s26-asset-bundle root robustly (contract path first).
-          BUNDLE_ROOT="$PWD/cb3100/base/bundle-extracted/s26-asset-bundle"
+          # Resolve the Tab asset-bundle root robustly (contract path first).
+          BUNDLE_ROOT="$PWD/cb3100/base/bundle-extracted/tab-asset-bundle"
           if [ ! -d "$BUNDLE_ROOT" ]; then
             PJ=$(find "$PWD/cb3100/base/bundle-extracted" -name placement.json | head -1)
             [ -n "$PJ" ] && BUNDLE_ROOT=$(dirname "$PJ")
-            case "$BUNDLE_ROOT" in */s26-asset-bundle) ;; *) [ -d "$BUNDLE_ROOT/s26-asset-bundle" ] && BUNDLE_ROOT="$BUNDLE_ROOT/s26-asset-bundle" ;; esac
+            case "$BUNDLE_ROOT" in */tab-asset-bundle) ;; *) [ -d "$BUNDLE_ROOT/tab-asset-bundle" ] && BUNDLE_ROOT="$BUNDLE_ROOT/tab-asset-bundle" ;; esac
           fi
-          echo "S26_ASSET_BUNDLE=$BUNDLE_ROOT"
+          echo "ASSET_BUNDLE=$BUNDLE_ROOT"
+          echo "ASSET_BUNDLE=$BUNDLE_ROOT" >> "$GITHUB_ENV"
           echo "S26_ASSET_BUNDLE=$BUNDLE_ROOT" >> "$GITHUB_ENV"
-      - name: Build S26 edition image (LAB_MODE, EDITION=${{ matrix.edition }})
+      - name: Build Tab edition image (LAB_MODE, EDITION=${{ matrix.edition }})
         env:
           EDITION: ${{ matrix.edition }}
           WAYDROID_OTA_SYSTEM: ${{ inputs.wayrdoid_ota_system }}
@@ -135,25 +168,28 @@ jobs:
         run: |
           set -uo pipefail
           if [ ! -f cb3100/base/build-image.sh ]; then
-            echo "cb3100/base/build-image.sh not in repo — push the base build (cb3100/base/) or dispatch with image_url_private/image_url_open"
+            echo "cb3100/base/build-image.sh not in repo — push the base build (cb3100/base/) or dispatch with image_url_tab_private/image_url_tab_open"
             exit 1
           fi
           if ! grep -q 'EDITION' cb3100/base/build-image.sh; then
-            echo "cb3100/base/build-image.sh has no EDITION support yet — edition rework not landed; cannot build S26-Private/S26-Open lab ISOs"
+            echo "cb3100/base/build-image.sh has no EDITION support yet — Tab edition rework not landed; cannot build Tab-Private/Tab-Open lab ISOs"
             exit 1
           fi
           case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
-          echo "EDITION=$EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1 OUTPUT=lab"
+          # Base EDITION contract: private|open (Tab matrix names map onto it;
+          # TAB_EDITION carries the Tab name for bases that accept it).
+          case "$EDITION" in tab_private) BASE_EDITION=private; WANT="Tab-Private-lab.iso" ;; tab_open) BASE_EDITION=open; WANT="Tab-Open-lab.iso" ;; *) echo "unknown edition $EDITION"; exit 1 ;; esac
+          echo "EDITION=$EDITION BASE_EDITION=$BASE_EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1 OUTPUT=lab WANT=$WANT"
           cd cb3100/base
-          LAB_MODE=1 OUTPUT=lab EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
-            S26_ASSET_BUNDLE="$S26_ASSET_BUNDLE" S26_ASSET_BUNDLE_DIR="$S26_ASSET_BUNDLE" S26_ASSETS_DIR="$S26_ASSET_BUNDLE/media" \
-            S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
+          LAB_MODE=1 OUTPUT=lab EDITION="$BASE_EDITION" TAB_EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+            ASSET_BUNDLE="$ASSET_BUNDLE" ASSET_BUNDLE_DIR="$ASSET_BUNDLE" ASSETS_DIR="$ASSET_BUNDLE/media" \
+            S26_ASSET_BUNDLE="$ASSET_BUNDLE" S26_ASSET_BUNDLE_DIR="$ASSET_BUNDLE" S26_ASSETS_DIR="$ASSET_BUNDLE/media" \
+            TAB_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
             WAYDROID_OTA_SYSTEM="$WAYDROID_OTA_SYSTEM" WAYDROID_OTA_VENDOR="$WAYDROID_OTA_VENDOR" \
             bash build-image.sh > "build-image-$EDITION.log" 2>&1 || { tail -n 150 "build-image-$EDITION.log"; exit 1; }
           tail -n 40 "build-image-$EDITION.log"
           ls -lh out/
-          # Canonical edition ISO name (contract: S26-Private-lab.iso / S26-Open-lab.iso).
-          case "$EDITION" in private) WANT="S26-Private-lab.iso" ;; open) WANT="S26-Open-lab.iso" ;; esac
+          # Canonical Tab edition ISO name (contract: Tab-Private-lab.iso / Tab-Open-lab.iso).
           mkdir -p "edition-out-$EDITION"
           if [ -f "out/$WANT" ]; then
             cp "out/$WANT" "edition-out-$EDITION/$WANT"
@@ -210,43 +246,43 @@ jobs:
           path: cb3100-image.iso
           key: cb3100-debian-live-standard-v1
 
-      - name: Download Private image (same run)
-        if: inputs.mode == 'full' && inputs.image_url_private == '' && inputs.image_run_id == ''
+      - name: Download Tab-Private image (same run)
+        if: inputs.mode == 'full' && inputs.image_url_tab_private == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-private
-          path: cb3100-image-private
+          name: cb3100-image-tab-private
+          path: cb3100-image-tab-private
 
-      - name: Download Open image (same run)
-        if: inputs.mode == 'full' && inputs.image_url_open == '' && inputs.image_run_id == ''
+      - name: Download Tab-Open image (same run)
+        if: inputs.mode == 'full' && inputs.image_url_tab_open == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-open
-          path: cb3100-image-open
+          name: cb3100-image-tab-open
+          path: cb3100-image-tab-open
 
-      - name: Download Private image artifact (cross-run, if requested)
+      - name: Download Tab-Private image artifact (cross-run, if requested)
         if: inputs.mode == 'full' && inputs.image_run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-private
+          name: cb3100-image-tab-private
           run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          path: cb3100-image-private
+          path: cb3100-image-tab-private
 
-      - name: Download Open image artifact (cross-run, if requested)
+      - name: Download Tab-Open image artifact (cross-run, if requested)
         if: inputs.mode == 'full' && inputs.image_run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-open
+          name: cb3100-image-tab-open
           run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          path: cb3100-image-open
+          path: cb3100-image-tab-open
 
       - name: Obtain images
         env:
           MODE: ${{ inputs.mode }}
-          IMAGE_URL_PRIVATE: ${{ inputs.image_url_private }}
-          IMAGE_URL_OPEN: ${{ inputs.image_url_open }}
+          IMAGE_URL_PRIVATE: ${{ inputs.image_url_tab_private }}
+          IMAGE_URL_OPEN: ${{ inputs.image_url_tab_open }}
         run: |
           set -uo pipefail
           mkdir -p cb3100-out/logs
@@ -279,22 +315,22 @@ jobs:
             exit 0
           fi
           IMG_PRIV=""; IMG_OPEN=""
-          [ -n "$IMAGE_URL_PRIVATE" ] && IMG_PRIV=$(fetch_url "$IMAGE_URL_PRIVATE" cb3100-private)
-          [ -n "$IMAGE_URL_OPEN" ] && IMG_OPEN=$(fetch_url "$IMAGE_URL_OPEN" cb3100-open)
-          [ -z "$IMG_PRIV" ] && IMG_PRIV=$(find_in cb3100-image-private)
-          [ -z "$IMG_OPEN" ] && IMG_OPEN=$(find_in cb3100-image-open)
-          echo "IMAGE_PRIVATE=$IMG_PRIV"
-          echo "IMAGE_OPEN=$IMG_OPEN"
+          [ -n "$IMAGE_URL_PRIVATE" ] && IMG_PRIV=$(fetch_url "$IMAGE_URL_PRIVATE" cb3100-tab-private)
+          [ -n "$IMAGE_URL_OPEN" ] && IMG_OPEN=$(fetch_url "$IMAGE_URL_OPEN" cb3100-tab-open)
+          [ -z "$IMG_PRIV" ] && IMG_PRIV=$(find_in cb3100-image-tab-private)
+          [ -z "$IMG_OPEN" ] && IMG_OPEN=$(find_in cb3100-image-tab-open)
+          echo "IMAGE_TAB_PRIVATE=$IMG_PRIV"
+          echo "IMAGE_TAB_OPEN=$IMG_OPEN"
           if [ -z "$IMG_PRIV" ] && [ -z "$IMG_OPEN" ]; then
-            echo "NO IMAGES: full mode needs image_url_private/image_url_open, image_run_id artifacts, or a successful build-image matrix"
+            echo "NO IMAGES: full mode needs image_url_tab_private/image_url_tab_open, image_run_id artifacts, or a successful build-image matrix"
             exit 1
           fi
           [ -n "$IMG_PRIV" ] && ls -lh "$IMG_PRIV"
           [ -n "$IMG_OPEN" ] && ls -lh "$IMG_OPEN"
-          echo "IMAGE_PRIVATE=$IMG_PRIV" >> "$GITHUB_ENV"
-          echo "IMAGE_OPEN=$IMG_OPEN" >> "$GITHUB_ENV"
+          echo "IMAGE_TAB_PRIVATE=$IMG_PRIV" >> "$GITHUB_ENV"
+          echo "IMAGE_TAB_OPEN=$IMG_OPEN" >> "$GITHUB_ENV"
 
-      - name: Prepare asset bundle + APKs + app list
+      - name: Prepare Tab asset bundle + APKs + app list
         if: inputs.mode == 'full'
         env:
           APK_BUNDLE_URL: ${{ inputs.apk_bundle_url }}
@@ -307,12 +343,25 @@ jobs:
           if [ -n "$APK_BUNDLE_URL" ]; then
             curl -L --fail -o /tmp/apks.zip "$APK_BUNDLE_URL"
             unzip -o -q /tmp/apks.zip -d cb3100/apks
-          elif [ -d cb3100/bundle ]; then
-            ( cd cb3100/bundle && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
-            cat cb3100/bundle/part-* > /tmp/s26-bundle.zip
-            echo "ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3  /tmp/s26-bundle.zip" | sha256sum -c - || { echo "bundle sha256 mismatch"; exit 1; }
+          elif [ -d cb3100/bundle-tab ]; then
+            # Same placeholder guard as the build job (hash input is the gate).
+            TAB_BUNDLE_SHA256="${{ inputs.tab_bundle_sha256 }}"
+            case "$TAB_BUNDLE_SHA256" in
+              COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256|"")
+                echo "TAB BUNDLE HASH NOT SUPPLIED: tab_bundle_sha256 input is still the placeholder (coordinator supplies the real hash from cb3100/bundle-tab/README). Refusing full-mode app prep."
+                exit 1 ;;
+            esac
+            if ! printf '%s' "$TAB_BUNDLE_SHA256" | grep -qE '^[0-9a-fA-F]{64}$'; then
+              echo "TAB BUNDLE HASH INVALID: not a 64-hex sha256. Refusing."
+              exit 1
+            fi
+            if [ -f cb3100/bundle-tab/parts.sha256 ]; then
+              ( cd cb3100/bundle-tab && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
+            fi
+            cat cb3100/bundle-tab/part-* > /tmp/tab-bundle.zip
+            echo "$TAB_BUNDLE_SHA256  /tmp/tab-bundle.zip" | sha256sum -c - || { echo "Tab bundle sha256 mismatch"; exit 1; }
             mkdir -p cb3100-bundle
-            unzip -o -q /tmp/s26-bundle.zip -d cb3100-bundle
+            unzip -o -q /tmp/tab-bundle.zip -d cb3100-bundle
             APKDIR=$(find cb3100-bundle -name '*.apk' | head -1 | xargs -r dirname)
             if [ -n "$APKDIR" ]; then
               # Normalise to <package>.apk names where placement.json maps them;
@@ -344,14 +393,14 @@ jobs:
           print(",".join(seen))
           PYEOF
               )
-              echo "app list from placement.json: $APP_LIST_RESOLVED"
+              echo "app list from placement.json (Tab slim set): $APP_LIST_RESOLVED"
             fi
           fi
           echo "apk count under $APK_DIR_RESOLVED: $(find $APK_DIR_RESOLVED -name '*.apk' 2>/dev/null | wc -l)"
           echo "APK_DIR_RESOLVED=$APK_DIR_RESOLVED" >> "$GITHUB_ENV"
           echo "APP_LIST_RESOLVED=$APP_LIST_RESOLVED" >> "$GITHUB_ENV"
 
-      - name: Boot + test (per-edition matrix)
+      - name: Boot + test (Tab-Open first, then Tab-Private, then migration)
         timeout-minutes: 110
         env:
           MODE: ${{ inputs.mode }}
