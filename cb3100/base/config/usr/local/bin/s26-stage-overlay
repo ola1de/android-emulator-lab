@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""s26-stage-overlay — stage the S26 asset bundle into the Waydroid overlay.
+
+Consumes the bundle's placement.json (package -> P/S/U + apk filename);
+no app list is hardcoded here. Placement:
+  P  overlay/system/priv-app/<dir>/    (priv-app; needs privapp-permissions)
+  S  overlay/system/app/<dir>/         (system app: sharedUserId / providers)
+  U  not staged; installed at provision time via waydroid/adb
+<dir> is placement.json's optional "overlay_dir" when present (used for
+provider shadowing: e.g. a Samsung contacts provider must occupy the
+AOSP ContactsProvider path so overlayfs shadows the AOSP provider and
+the com.android.contacts authority has exactly one owner), else the
+package name.
+
+Also stages: framework jars -> overlay/system/framework/, permission and
+feature XMLs -> overlay/system/etc/permissions/, sounds ->
+overlay/system/media/audio/, fonts -> overlay/system/fonts/,
+bootanimation.zip -> overlay/system/media/bootanimation.zip.
+
+Usage:
+  s26-stage-overlay [--bundle DIR] [--overlay DIR] [--check]
+Defaults: bundle /usr/share/s26/bundle, overlay /var/lib/waydroid/overlay.
+At image-build time build-image.sh calls this with --overlay pointing
+into the chroot tree so the overlay exists before first container start.
+"""
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+
+def load_placement(bundle: Path):
+    pj = bundle / "placement.json"
+    if not pj.exists():
+        print(f"placement.json missing in {bundle}", file=sys.stderr)
+        return None
+    try:
+        data = json.loads(pj.read_text())
+    except Exception as e:
+        print(f"placement.json unreadable: {e}", file=sys.stderr)
+        return None
+    apps = data.get("apps", [])
+    for a in apps:
+        if a.get("placement") not in ("P", "S", "U") or not a.get("package") or not a.get("apk"):
+            print(f"placement.json: bad row {a}", file=sys.stderr)
+            return None
+    return data
+
+
+def copy(src: Path, dst: Path):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bundle", default="/usr/share/s26/bundle")
+    ap.add_argument("--overlay", default="/var/lib/waydroid/overlay")
+    ap.add_argument("--check", action="store_true", help="validate only, copy nothing")
+    args = ap.parse_args()
+    bundle = Path(args.bundle)
+    overlay = Path(args.overlay)
+    data = load_placement(bundle)
+    if data is None:
+        return 1
+
+    staged, missing = [], []
+    for a in data["apps"]:
+        if a["placement"] == "U":
+            continue
+        apk = bundle / "apks" / a["apk"]
+        if not apk.exists():
+            missing.append(str(apk))
+            continue
+        # Default: P -> priv-app, S -> app. A row may set overlay_subdir
+        # to override (provider shadowing needs priv-app: AOSP providers
+        # live in system/priv-app, so the Samsung replacement must occupy
+        # that exact path to shadow them).
+        sub = a.get("overlay_subdir") or ("priv-app" if a["placement"] == "P" else "app")
+        if sub not in ("priv-app", "app"):
+            print(f"placement.json: bad overlay_subdir for {a['package']}: {sub}", file=sys.stderr)
+            return 1
+        dirname = a.get("overlay_dir") or a["package"]
+        dst = overlay / "system" / sub / dirname / a["apk"]
+        if not args.check:
+            copy(apk, dst)
+        staged.append(f"{a['placement']} {a['package']} -> system/{sub}/{dirname}/{a['apk']}")
+
+    extras = [
+        (bundle / "framework", overlay / "system" / "framework", "*.jar"),
+        (bundle / "permissions", overlay / "system" / "etc" / "permissions", "*.xml"),
+        (bundle / "media" / "fonts", overlay / "system" / "fonts", "*"),
+    ]
+    for src_dir, dst_dir, pat in extras:
+        if src_dir.is_dir():
+            for f in sorted(src_dir.glob(pat)):
+                if f.is_file():
+                    if not args.check:
+                        copy(f, dst_dir / f.name)
+                    staged.append(f"file {f.name} -> {dst_dir.relative_to(overlay)}/")
+
+    audio = bundle / "media" / "audio"
+    if audio.is_dir():
+        for f in sorted(audio.rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(audio)
+                if not args.check:
+                    copy(f, overlay / "system" / "media" / "audio" / rel)
+                staged.append(f"audio {rel}")
+
+    bootanim = bundle / "media" / "bootanimation.zip"
+    if bootanim.exists():
+        if not args.check:
+            copy(bootanim, overlay / "system" / "media" / "bootanimation.zip")
+        staged.append("bootanimation.zip -> system/media/bootanimation.zip")
+    else:
+        print("note: bundle has no media/bootanimation.zip (landscape zip expected)", file=sys.stderr)
+
+    for s in staged:
+        print(f"STAGE {s}")
+    for m in missing:
+        print(f"MISSING {m}", file=sys.stderr)
+    print(f"staged={len(staged)} missing={len(missing)} check={args.check}")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
