@@ -1,8 +1,21 @@
 #!/bin/sh
-# s26-lab-luks-setup — LAB_MODE only. Provisions an ephemeral LUKS2 test
-# persistence volume so the lab can test unlock paths (correct
-# passphrase, wrong-passphrase retry, no-persistence boot without
-# unlock, reboot survival, unlock timing).
+# s26-lab-luks-setup — LAB_MODE only. Provisions an ephemeral test
+# persistence volume matching THIS lab ISO's edition, so the lab can
+# test the edition's unlock paths:
+#   Private lab ISO -> LUKS2 test volume (correct passphrase, wrong-
+#     passphrase retry, offline unreadability, reboot survival,
+#     unlock timing). Test passphrase: lab-test-only.
+#   Open lab ISO    -> plain test volume (boots with no prompt; data
+#     readable without any passphrase; no-persistence entry unlocks
+#     nothing in either edition).
+# The mode follows the ISO's edition (/usr/share/s26/edition, baked at
+# build time, cross-checked against tab.version on the command line;
+# legacy s26.version still accepted).
+# Asking for the other edition's mode is refused: a Private ISO has no
+# Open entries and an Open ISO has no LUKS entries, so cross-edition
+# test volumes would prove nothing. Cross-edition behaviour is proven
+# by the backup/restore migration test instead (Open backup restored
+# into Private and vice versa).
 #
 # The test passphrase is the documented lab-only value below. It is
 # public, throwaway, and exists only inside the lab guest. The user
@@ -10,16 +23,39 @@
 # set by the user at stick-setup time and never touches this script.
 #
 # Usage (over ssh in the lab guest):
-#   sudo s26-lab-luks-setup private /dev/<part>   LUKS test volume
-#   sudo s26-lab-luks-setup open    /dev/<part>   plain Open test volume
-# Lab isolation tests boot each GRUB entry and prove Private data is
-# invisible from Open and Open never prompts for a passphrase.
+#   sudo s26-lab-luks-setup /dev/<part>            edition's test volume
+#   sudo s26-lab-luks-setup private|open /dev/<part>
+#        (explicit mode; must match this ISO's edition)
 set -eu
 
 [ -f /etc/s26-lab-mode ] || { echo "Refusing: not a LAB_MODE image"; exit 1; }
-MODE="${1:?usage: s26-lab-luks-setup private|open /dev/<partition>}"
-DEV="${2:?usage: s26-lab-luks-setup private|open /dev/<partition>}"
+
+# Edition of this ISO: baked file first, command line as cross-check.
+EDITION=$(cat /usr/share/s26/edition 2>/dev/null || echo "")
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        tab.version=private|s26.version=private) [ -n "$EDITION" ] || EDITION=private ;;
+        tab.version=open|s26.version=open)       [ -n "$EDITION" ] || EDITION=open ;;
+    esac
+done
+case "$EDITION" in
+    private|open) ;;
+    *) echo "Refusing: cannot determine this ISO's edition"; exit 1 ;;
+esac
+
+MODE=""
+DEV=""
+case "${1:-}" in
+    private|open) MODE="$1"; DEV="${2:?usage: s26-lab-luks-setup [private|open] /dev/<partition>}" ;;
+    /dev/*) MODE="$EDITION"; DEV="$1" ;;
+    *) echo "usage: s26-lab-luks-setup [private|open] /dev/<partition>"; exit 1 ;;
+esac
 [ -b "$DEV" ] || { echo "$DEV is not a block device"; exit 1; }
+if [ "$MODE" != "$EDITION" ]; then
+    echo "Refusing: this is the $EDITION lab ISO; it has no $MODE boot entries."
+    echo "Use the $MODE lab ISO for $MODE persistence tests."
+    exit 1
+fi
 
 write_conf() {
     cat > "$1/persistence.conf" <<'EOF'
@@ -32,27 +68,31 @@ EOF
 }
 
 if [ "$MODE" = "open" ]; then
-    mkfs.ext4 -q -L s26open "$DEV"
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+    mkfs.ext4 -q -L tabopen "$DEV"
     MNT=$(mktemp -d)
     mount "$DEV" "$MNT"
     write_conf "$MNT"
     umount "$MNT"; rmdir "$MNT"
-    echo "Lab Open volume ready on $DEV (label s26open, no passphrase)"
+    echo "Lab Open volume ready on $DEV (label tabopen, no passphrase)"
+    echo "Expected: 'Tab Open (kiosk, no password)' boots with no prompt."
     exit 0
 fi
-[ "$MODE" = "private" ] || { echo "mode must be private|open"; exit 1; }
 
 LAB_PASS="lab-test-only"
+wipefs -a "$DEV" >/dev/null 2>&1 || true
 printf '%s' "$LAB_PASS" | cryptsetup luksFormat --type luks2 \
     --cipher aes-xts-plain64 --key-size 512 --hash sha512 \
     --pbkdf argon2id --iter-time 2000 --pbkdf-memory 262144 \
     --pbkdf-parallel 2 --batch-mode --key-file - "$DEV"
 printf '%s' "$LAB_PASS" | cryptsetup open --key-file - "$DEV" s26-lab-persistence
-mkfs.ext4 -q -L s26priv /dev/mapper/s26-lab-persistence
+mkfs.ext4 -q -L tabpriv /dev/mapper/s26-lab-persistence
 MNT=$(mktemp -d)
 mount /dev/mapper/s26-lab-persistence "$MNT"
 write_conf "$MNT"
 umount "$MNT"; rmdir "$MNT"
 cryptsetup close s26-lab-persistence
 echo "Lab LUKS persistence ready on $DEV (passphrase: lab-test-only)"
+echo "Expected: correct passphrase unlocks; wrong passphrases never unlock"
+echo "and never fall back to readable data; volume unreadable offline."
 cryptsetup luksDump "$DEV" | grep -A2 'Keyslots:' || true
