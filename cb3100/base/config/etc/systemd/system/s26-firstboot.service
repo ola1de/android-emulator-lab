@@ -1,0 +1,16 @@
+[Unit]
+Description=S26 first-boot provisioning (Waydroid props/media/APKs)
+After=waydroid-container.service network-online.target
+Wants=waydroid-container.service
+# Runs as the s26 user from the session instead (needs Wayland for panel
+# detection); this unit is a safety net for headless/console boots.
+ConditionPathExists=!/var/lib/s26/firstboot-done
+
+[Service]
+Type=oneshot
+User=s26
+ExecStart=/usr/local/bin/s26-firstboot
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
