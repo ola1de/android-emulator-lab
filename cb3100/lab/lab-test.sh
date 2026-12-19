@@ -585,7 +585,11 @@ serial_diag() { # $1 profile — log in on ttyS0 (lab/lab, LAB_MODE only) and du
   log "[$prof] serial diagnostics via ttyS0 login"
   serial_send "lab"; sleep 3
   serial_send "lab"; sleep 5
-  serial_send "echo CB3100_DIAG_BEGIN; id; ip -br a; systemctl --failed --no-pager; echo ---GREETD---; systemctl status greetd --no-pager -l | head -40; journalctl -b -u greetd --no-pager -n 80; echo ---WAYDROID---; systemctl status waydroid-container --no-pager -l | head -40; journalctl -b -u waydroid-container --no-pager -n 80; echo ---FIRSTBOOT-PROBE---; systemctl status s26-firstboot s26-probe s26-lab-ready --no-pager -l | head -60; journalctl -b -u s26-firstboot -u s26-probe --no-pager -n 80; echo ---SSH---; systemctl status ssh --no-pager -l | head -30; echo ---PS---; ps aux | grep -iE "cage|labwc|greetd|waydroid|s26" | grep -v grep; echo ---RUN---; ls -la /run/s26/ 2>&1; cat /run/s26/env 2>&1; echo ---WDSTATUS---; waydroid status 2>&1 | head -20; echo ---MOUNTS---; mount | grep -iE "persistence|overlay|squashfs"; lsblk -f; echo CB3100_DIAG_END"
+  serial_send "echo CB3100_DIAG_BEGIN; id; ip -br a; systemctl --failed --no-pager; echo ---GREETD---; sudo -n systemctl status greetd --no-pager -l | head -30; sudo -n journalctl -b -u greetd --no-pager -n 100"
+  sleep 8
+  serial_send "echo ---WAYDROID---; sudo -n journalctl -b -u waydroid-container --no-pager -n 60; echo ---FIRSTBOOT---; sudo -n journalctl -b -u s26-firstboot -u s26-probe --no-pager -n 60; echo ---SESSIONLOG---; cat /run/user/1000/s26-session.log 2>&1 | tail -60; ls -la /run/user/1000/ 2>&1 | head"
+  sleep 8
+  serial_send "echo ---SSH---; ss -tlnp | head -20; sudo -n sshd -T 2>/dev/null | grep -iE 'passwordauth|pubkeyauth|permitroot|usepam'; echo ---DRI---; ls -la /dev/dri/ 2>&1; loginctl --no-pager 2>&1 | head; echo ---RUN---; ls /run/s26/ 2>&1; cat /run/s26/env 2>&1; echo ---WD---; waydroid status 2>&1 | head -20; ls /var/lib/waydroid/ 2>&1 | head; echo ---MOUNTS---; mount | grep -iE 'persistence|overlay|squashfs'; echo CB3100_DIAG_END"
   local i
   for i in $(seq 1 24); do serial_has "CB3100_DIAG_END" && break; sleep 5; done
   sed -n '/CB3100_DIAG_BEGIN/,/CB3100_DIAG_END/p' "$SERIAL_LOG" > "$LOGS/diag-$prof.txt" 2>/dev/null || true
@@ -594,8 +598,11 @@ serial_diag() { # $1 profile — log in on ttyS0 (lab/lab, LAB_MODE only) and du
 
 collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-profile, RTC, benchmark
   local prof="$1"
-  if ! ssh_up; then
-    jsetp "$prof" ssh_ok "0"; log "[$prof] ssh unavailable; running serial diagnostics"
+  local si ssh_ready=0
+  for si in $(seq 1 12); do if ssh_up; then ssh_ready=1; break; fi; sleep 10; done
+  if [ "$ssh_ready" != "1" ]; then
+    jsetp "$prof" ssh_ok "0"; log "[$prof] ssh unavailable after retries; verbose ssh diag + serial diagnostics"
+    { nc -vz -w 5 127.0.0.1 "$SSH_PORT" 2>&1; sshpass -p lab ssh -v -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -p "$SSH_PORT" lab@127.0.0.1 true 2>&1 | tail -30; } > "$LOGS/ssh-diag-$prof.txt" 2>&1 || true
     serial_diag "$prof"
     return 1
   fi
@@ -691,7 +698,11 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
 
 wait_android() { # $1 profile
   local prof="$1"
-  for i in $(seq 1 60); do
+  local tries=60
+  # No kiosk evidence (ssh down + getty boot): Android session cannot be
+  # up without a compositor; cap the wait so the matrix keeps moving.
+  if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
+  for i in $(seq 1 $tries); do
     adb connect "127.0.0.1:$ADB_PORT" >>"$MAIN_LOG" 2>&1 || true
     if adb -s "127.0.0.1:$ADB_PORT" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
       ADB_TARGET="127.0.0.1:$ADB_PORT"; break
