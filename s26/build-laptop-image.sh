@@ -104,57 +104,21 @@ putP assets/bootanim/bootanimation.zip "/media/bootanimation.zip"
 putP assets/bootanim/bootanimation.zip "/media/bootanimation-dark.zip"
 verify_ctx "$PRODIMG" "/media/bootanimation.zip"
 
-echo "== 6. default wallpaper inside framework-res.apk =="
-debugfs -R "dump /system/framework/framework-res.apk $WORK/framework-res.apk" "$SYSIMG" 2>/dev/null
-python3 - "$WORK/framework-res.apk" <<'PY'
-import zipfile, sys, io, os, struct
+echo "== 6. default wallpaper (framework-res left stock) =="
+# framework-res.apk must stay byte-identical stock: any rewrite strips its
+# v2 signing block and PackageManager refuses to scan it (run19: "No APK
+# Signature Scheme v2 signature" -> android package missing -> system_server
+# NPE loop). The stock platform cert (301aa3cb...) is Google's emulator key,
+# not the AOSP testkey, so re-signing is not an option either. The S26
+# wallpaper is applied at first boot instead (1-SETUP.bat / test script:
+# cmd wallpaper set, falling back to seeding /data wallpaper files).
+python3 - <<'PY'
 from PIL import Image
-src=sys.argv[1]
 img=Image.open('assets/media/wallpapers/wallpaper_001.webp').convert('RGB')
-buf=io.BytesIO(); img.save(buf,'PNG'); jpg=buf.getvalue()
-zin=zipfile.ZipFile(src); zout=zipfile.ZipFile(src+'.new','w',zipfile.ZIP_STORED)
-replaced=0
-for item in zin.infolist():
-    data=zin.read(item.filename)
-    if 'default_wallpaper' in item.filename and item.filename.endswith(('.jpg','.png','.webp')): data=jpg; replaced+=1
-    zi=zipfile.ZipInfo(item.filename, date_time=item.date_time)
-    zi.compress_type=zipfile.ZIP_STORED
-    zi.external_attr=item.external_attr
-    # Align stored entries: resources.arsc data offset %4==0, .so %4096==0
-    # (PackageManager/AssetManager require arsc stored+aligned for targetSdk>=30).
-    align=0
-    if item.filename=='resources.arsc': align=4
-    elif item.filename.endswith('.so'): align=4096
-    if align:
-        off=zout.fp.tell()
-        base=off+30+len(item.filename.encode())
-        pad=(-(base+4))%align
-        zi.extra=b'\xd9\x35'+struct.pack('<H',pad)+b'\x00'*pad
-    zout.writestr(zi, data)
-zout.close(); zin.close(); os.replace(src+'.new', src)
-# verify arsc alignment
-z=zipfile.ZipFile(src)
-for i in z.infolist():
-    if i.filename=='resources.arsc':
-        hdr=30+len(i.filename.encode())+len(i.extra)
-        print("arsc data offset mod4:", (i.header_offset+hdr)%4, "compress_type:", i.compress_type)
-print("wallpaper replaced:", replaced)
+img.save('assets/media/wallpapers/default_wallpaper.png','PNG')
+print("default_wallpaper.png written", img.size)
 PY
-# The zip rewrite strips the APK signing block; PackageManager refuses to
-# scan an unsigned framework-res (run19: "No APK Signature Scheme v2
-# signature" -> android package missing -> system_server NPE loop).
-# google_apis images are AOSP-testkey platform-signed; re-sign with testkey
-# after verifying the stock cert really is the testkey.
-APKSIGNER=$(command -v apksigner || ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/apksigner 2>/dev/null | tail -1)
-[ -n "$APKSIGNER" ] || { echo "apksigner not found (install Android build-tools)"; exit 1; }
-debugfs -R "dump /system/framework/framework-res.apk $WORK/framework-res.stock.apk" "$SYSIMG" >/dev/null 2>&1
-STOCKCERT=$("$APKSIGNER" verify --print-certs "$WORK/framework-res.stock.apk" 2>/dev/null | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}')
-echo "stock framework-res cert: $STOCKCERT"
-[ "$STOCKCERT" = "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc" ] || { echo "stock framework-res is NOT testkey-signed; refusing to re-sign"; exit 1; }
-"$APKSIGNER" sign --key keys/testkey.pk8 --cert keys/testkey.x509.pem --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$WORK/framework-res.signed.apk" "$WORK/framework-res.apk"
-"$APKSIGNER" verify --print-certs "$WORK/framework-res.signed.apk" | head -3
-mv "$WORK/framework-res.signed.apk" "$WORK/framework-res.apk"
-putS "$WORK/framework-res.apk" "/system/framework/framework-res.apk"
+putP assets/media/wallpapers/default_wallpaper.png "/media/wallpapers/default_wallpaper.png"
 
 echo "== 7. Samsung framework graft (system) =="
 # samsung-framework.jar must be the FILTERED build (Samsung-only classes;
