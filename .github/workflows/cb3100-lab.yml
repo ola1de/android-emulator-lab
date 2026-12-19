@@ -90,6 +90,18 @@ jobs:
         with:
           path: cb3100/base/work/downloads
           key: cb3100-android-dl-${{ hashFiles('cb3100/base/build-image.sh') }}-${{ inputs.system_type }}
+      - name: Reassemble + verify S26 asset bundle
+        run: |
+          set -uo pipefail
+          ls cb3100/bundle/
+          ( cd cb3100/bundle && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
+          cat cb3100/bundle/part-* > /tmp/s26-bundle.zip
+          echo "ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3  /tmp/s26-bundle.zip" | sha256sum -c - || { echo "bundle sha256 mismatch"; exit 1; }
+          mkdir -p cb3100/base/bundle-extracted
+          unzip -o -q /tmp/s26-bundle.zip -d cb3100/base/bundle-extracted
+          find cb3100/base/bundle-extracted -maxdepth 3 | head -60
+          find cb3100/base/bundle-extracted -name placement.json | head -3
+          echo "bundle apks: $(find cb3100/base/bundle-extracted -name '*.apk' | wc -l)"
       - name: Build S26 live image (LAB_MODE)
         env:
           WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
@@ -106,6 +118,7 @@ jobs:
           echo "ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1"
           cd cb3100/base
           LAB_MODE=1 LAB_TWO_VERSION=1 ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+            S26_ASSET_BUNDLE_DIR="$PWD/bundle-extracted" S26_ASSETS_DIR="$PWD/bundle-extracted" \
             S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
             WAYDROID_OTA_SYSTEM="$WAYDROID_OTA_SYSTEM" WAYDROID_OTA_VENDOR="$WAYDROID_OTA_VENDOR" \
             bash build-image.sh > build-image.log 2>&1 || { tail -n 150 build-image.log; exit 1; }
@@ -215,15 +228,62 @@ jobs:
           ls -lh "$IMG"
           echo "IMAGE_PATH=$IMG" >> "$GITHUB_ENV"
 
-      - name: Obtain APK bundle (if requested)
-        if: inputs.mode == 'full' && inputs.apk_bundle_url != ''
+      - name: Prepare asset bundle + APKs + app list
+        if: inputs.mode == 'full'
         env:
           APK_BUNDLE_URL: ${{ inputs.apk_bundle_url }}
+          APP_LIST_INPUT: ${{ inputs.app_list }}
         run: |
+          set -uo pipefail
+          APK_DIR_RESOLVED="cb3100/apks"
+          APP_LIST_RESOLVED="$APP_LIST_INPUT"
           mkdir -p cb3100/apks
-          curl -L --fail -o /tmp/apks.zip "$APK_BUNDLE_URL"
-          unzip -o -q /tmp/apks.zip -d cb3100/apks
-          echo "apk count: $(find cb3100/apks -name '*.apk' | wc -l)"
+          if [ -n "$APK_BUNDLE_URL" ]; then
+            curl -L --fail -o /tmp/apks.zip "$APK_BUNDLE_URL"
+            unzip -o -q /tmp/apks.zip -d cb3100/apks
+          elif [ -d cb3100/bundle ]; then
+            ( cd cb3100/bundle && sha256sum -c parts.sha256 ) || { echo "per-part hash check failed"; exit 1; }
+            cat cb3100/bundle/part-* > /tmp/s26-bundle.zip
+            echo "ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3  /tmp/s26-bundle.zip" | sha256sum -c - || { echo "bundle sha256 mismatch"; exit 1; }
+            mkdir -p cb3100-bundle
+            unzip -o -q /tmp/s26-bundle.zip -d cb3100-bundle
+            APKDIR=$(find cb3100-bundle -name '*.apk' | head -1 | xargs -r dirname)
+            if [ -n "$APKDIR" ]; then
+              # Normalise to <package>.apk names where placement.json maps them;
+              # lab-test.sh also searches recursively, so point it at bundle root.
+              APK_DIR_RESOLVED="cb3100-bundle"
+            fi
+            PLACEMENT=$(find cb3100-bundle -name placement.json | head -1)
+            echo "placement.json: $PLACEMENT"
+            if [ -n "$PLACEMENT" ] && { [ "$APP_LIST_INPUT" = "default" ] || [ -z "$APP_LIST_INPUT" ]; }; then
+              APP_LIST_RESOLVED=$(python3 - "$PLACEMENT" <<'PYEOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          pkgs = []
+          def walk(x):
+              if isinstance(x, str):
+                  if x.count(".") >= 2 and " " not in x: pkgs.append(x)
+              elif isinstance(x, list):
+                  for i in x: walk(i)
+              elif isinstance(x, dict):
+                  for k in ("package", "pkg", "id", "name"):
+                      if k in x and isinstance(x[k], str) and x[k].count(".") >= 2:
+                          pkgs.append(x[k]); break
+                  else:
+                      for v in x.values(): walk(v)
+          walk(d)
+          seen = []
+          for p in pkgs:
+              if p not in seen: seen.append(p)
+          print(",".join(seen))
+          PYEOF
+              )
+              echo "app list from placement.json: $APP_LIST_RESOLVED"
+            fi
+          fi
+          echo "apk count under $APK_DIR_RESOLVED: $(find $APK_DIR_RESOLVED -name '*.apk' 2>/dev/null | wc -l)"
+          echo "APK_DIR_RESOLVED=$APK_DIR_RESOLVED" >> "$GITHUB_ENV"
+          echo "APP_LIST_RESOLVED=$APP_LIST_RESOLVED" >> "$GITHUB_ENV"
 
       - name: Boot + test (universal matrix)
         timeout-minutes: 110
@@ -231,8 +291,8 @@ jobs:
           MODE: ${{ inputs.mode }}
           PROFILE_MATRIX: ${{ inputs.profile_matrix }}
           BOOT_VIA: ${{ inputs.boot_via }}
-          APP_LIST: ${{ inputs.app_list }}
-          APK_DIR: cb3100/apks
+          APP_LIST: ${{ env.APP_LIST_RESOLVED || inputs.app_list }}
+          APK_DIR: ${{ env.APK_DIR_RESOLVED || 'cb3100/apks' }}
           WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
           WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
           SYSTEM_TYPE: ${{ inputs.system_type }}
