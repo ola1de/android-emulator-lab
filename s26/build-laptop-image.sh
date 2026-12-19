@@ -231,17 +231,33 @@ for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.ap
         if pkg: perms[pkg] |= ps
     except Exception as e:
         print('manifest parse skip', apk, e)
-lines = ['<?xml version="1.0" encoding="utf-8"?>', '<permissions>']
-for pkg in sorted(perms):
-    lines.append(f'    <privapp-permissions package="{pkg}">')
-    for p in sorted(perms[pkg]): lines.append(f'        <permission name="{p}"/>')
-    lines.append('    </privapp-permissions>')
-lines.append('</permissions>')
-open('/tmp/privapp-permissions-s26-merged.xml', 'w').write('\n'.join(lines) + '\n')
-print('merged privapp allowlist:', len(perms), 'packages,', sum(len(v) for v in perms.values()), 'permissions')
+pkgs = sorted(perms)
+CHUNK = 17
+n = 0
+for i in range(0, len(pkgs), CHUNK):
+    n += 1
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<permissions>']
+    for pkg in pkgs[i:i+CHUNK]:
+        lines.append(f'    <privapp-permissions package="{pkg}">')
+        for p in sorted(perms[pkg]): lines.append(f'        <permission name="{p}"/>')
+        lines.append('    </privapp-permissions>')
+    lines.append('</permissions>')
+    open(f'/tmp/privapp-permissions-s26-{n:02d}.xml', 'w').write('\n'.join(lines) + '\n')
+print('merged privapp allowlist:', len(perms), 'packages,', sum(len(v) for v in perms.values()), 'permissions,', n, 'chunk files')
 PY
-putP /tmp/privapp-permissions-s26-merged.xml "/etc/permissions/privapp-permissions-s26.xml"
-putS /tmp/privapp-permissions-s26-merged.xml "/system/etc/permissions/privapp-permissions-s26.xml"
+# Run29: the single 460KB product copy failed XML parse on-device ("No start
+# tag found") while the identical system copy parsed. Ship small chunks and
+# verify every product copy by dumping it back and hash-comparing.
+for f in /tmp/privapp-permissions-s26-*.xml; do
+  putP "$f" "/etc/permissions/$(basename "$f")"
+  putS "$f" "/system/etc/permissions/$(basename "$f")"
+  debugfs -R "dump /etc/permissions/$(basename "$f") /tmp/back-$(basename "$f")" "$PRODIMG" >/dev/null 2>&1
+  cmp -s "$f" "/tmp/back-$(basename "$f")" || { echo "PRIVAPP VERIFY FAIL $(basename "$f")"; exit 1; }
+done
+python3 -c "
+import glob, xml.dom.minidom
+for f in sorted(glob.glob('/tmp/back-privapp-permissions-s26-*.xml')): xml.dom.minidom.parse(f)
+print('privapp chunks verified: content + XML parse OK')"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
