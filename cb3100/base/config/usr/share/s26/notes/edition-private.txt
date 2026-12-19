@@ -1,0 +1,41 @@
+Welcome to Tab Private — read this first
+
+This is the PRIVATE edition: your data on this stick is encrypted and
+asks for your passphrase at boot. Without the passphrase, the stick's
+data cannot be read — a lost stick does not mean lost privacy.
+
+Your two keys:
+- Your passphrase: set by you during setup, typed at every Private
+  boot. Nobody else has it, and it is stored nowhere.
+- Your recovery passphrase: shown once during setup. Keep it offline —
+  on paper in a safe place, or in your phone's password manager.
+If you forget your passphrase AND lose the recovery passphrase, your
+Private data is gone forever. There is no reset and no backdoor.
+That is what makes the encryption real.
+
+Good habits in Private:
+- A wrong passphrase simply will not unlock — retype carefully; the
+  stick is never bricked by wrong attempts.
+- Back up regularly with the backup helper, while Private is unlocked
+  (inside Tab). Backups themselves are not encrypted by the helper —
+  store them somewhere private.
+- The TAB-SHARED area is NOT private: any computer can read it. Use it
+  only for moving photos and documents between Tab and Windows.
+- Always shut down fully before removing the stick.
+
+About the Tab layer:
+- This stick runs Galaxy Tab S12 Ultra software on your PC. There is
+  no S Pen hardware — Samsung Notes and other Tab apps use your mouse
+  and touchpad; pen-only features are not available.
+- Resizable windows are enabled best-effort (DeX-style). Full Samsung
+  DeX needs parts of a real Tab that a PC does not have.
+- No phone dialer or SMS (a Tab has none); calls and texts stay on
+  your A56. Knox, Secure Folder, Samsung Pay and Galaxy AI silicon
+  features cannot work on PC hardware.
+
+Switching editions:
+- Your Private backup can restore into Open, but then that data
+  becomes readable by anyone holding the stick. The restore helper
+  warns you and asks for explicit confirmation before doing that.
+- Switching is always: back up, write the other ISO, run its setup,
+  restore. Setup recreates the data partition cleanly each time.
