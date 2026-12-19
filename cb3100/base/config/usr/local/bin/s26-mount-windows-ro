@@ -1,0 +1,55 @@
+#!/bin/sh
+# s26-mount-windows-ro — mount the internal Windows NTFS partition
+# READ-ONLY, on explicit user action only (fallback desktop). S26 never
+# auto-mounts internal disks and never writes to them: Windows 11 owns
+# the internal drive permanently; S26 lives on the USB stick.
+#
+# Usage: s26-mount-windows-ro [device]
+#   No device: list NTFS partitions and stop (nothing is mounted).
+#   Device:    mount that partition read-only at /mnt/windows-ro.
+#
+# Fast Startup danger: if Windows shut down with Fast Startup (hybrid
+# hibernation), the NTFS volume is left in a hibernated state. Reading
+# is still possible in principle, but the filesystem view is stale and
+# any write would corrupt Windows' hibernation state. This helper
+# refuses hibernated volumes outright. Fix on the Windows side with
+# DUALOS-WINDOWS-PREP.ps1 (Fast Startup off), then shut Windows down
+# fully and retry.
+set -eu
+
+MNT=/mnt/windows-ro
+
+if [ $# -eq 0 ]; then
+    echo "NTFS partitions found (nothing mounted):"
+    blkid -t TYPE=ntfs -o device 2>/dev/null || true
+    echo
+    echo "To mount one read-only:  sudo s26-mount-windows-ro /dev/<partition>"
+    echo "S26 never writes to internal disks. Windows files stay Windows'."
+    exit 0
+fi
+
+DEV="$1"
+[ -b "$DEV" ] || { echo "$DEV is not a block device"; exit 1; }
+TYPE=$(blkid -s TYPE -o value "$DEV" 2>/dev/null || true)
+[ "$TYPE" = "ntfs" ] || { echo "Refusing: $DEV is not NTFS (type: ${TYPE:-unknown})"; exit 1; }
+
+# Hibernation check: ntfsfix -n is read-only and reports hibernated
+# volumes. Refuse rather than risk a stale/corrupt view.
+if command -v ntfsfix >/dev/null 2>&1; then
+    if ntfsfix -n "$DEV" 2>&1 | grep -qi hibernat; then
+        echo "Refusing: $DEV is hibernated (Windows Fast Startup was on)."
+        echo "Boot Windows, run DUALOS-WINDOWS-PREP.ps1 (Fast Startup off),"
+        echo "shut Windows down fully, then retry. Nothing was mounted."
+        exit 1
+    fi
+fi
+
+mkdir -p "$MNT"
+if mountpoint -q "$MNT"; then
+    echo "$MNT is already mounted; unmount first: sudo umount $MNT"
+    exit 1
+fi
+mount -t ntfs3 -o ro,noatime "$DEV" "$MNT" 2>/dev/null || \
+    mount -t ntfs-3g -o ro,noatime "$DEV" "$MNT"
+echo "Mounted $DEV read-only at $MNT"
+echo "Unmount with: sudo umount $MNT"
