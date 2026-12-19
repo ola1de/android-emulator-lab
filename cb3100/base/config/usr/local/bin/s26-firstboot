@@ -1,14 +1,15 @@
 #!/bin/sh
-# s26-firstboot — idempotent S26 provisioning. Safe to run every boot;
+# s26-firstboot — idempotent Tab provisioning. Safe to run every boot;
 # the heavy steps run once per persistence volume (marker in
 # /var/lib/s26, which tailored persistence keeps).
 #
 # Order matters:
 #  1. Waydroid init from pre-seeded images (offline) if not initialised.
-#  2. Stage the S26 overlay (P/S APKs, framework jars, permission XMLs,
+#  2. Stage the Tab overlay (P/S APKs, framework jars, permission XMLs,
 #     media) BEFORE the container first starts — priv-apps and provider
 #     replacements only take effect on container start.
-#  3. S26 identity props + per-PC display/render props from s26-probe.
+#  3. Tab identity props (tab.props, SM-X946B) + per-PC display/render
+#     props from s26-probe.
 #  4. Start the session, wait for boot_completed, run s26-provision
 #     (U installs, HOME, wallpaper, ringtone, speed-tier tuning).
 set -u
@@ -16,9 +17,35 @@ set -u
 STATE=/var/lib/s26
 MARKER="$STATE/firstboot-done"
 mkdir -p "$STATE" 2>/dev/null || true
-[ -f "$MARKER" ] && exit 0
 
 log() { echo "[s26-firstboot] $*"; }
+
+# Edition (private|open): tab.version on the kernel command line drives
+# the edition note (legacy s26.version still accepted); the baked
+# /usr/share/s26/edition file (written at build time) is the
+# fallback. The edition note must be shown once per edition even when a
+# backup restored from the other edition carries firstboot-done with
+# it — a Private->Open migration must still warn that Open is readable
+# by anyone holding the stick.
+S26_EDITION=""
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        tab.version=private|s26.version=private) S26_EDITION=private ;;
+        tab.version=open|s26.version=open)       S26_EDITION=open ;;
+    esac
+done
+[ -n "$S26_EDITION" ] || S26_EDITION=$(cat /usr/share/s26/edition 2>/dev/null || echo unknown)
+export S26_EDITION
+NOTE_MARKER="$STATE/edition-note-${S26_EDITION}-shown"
+log "edition=$S26_EDITION"
+
+if [ -f "$MARKER" ] && [ -f "$NOTE_MARKER" ]; then
+    exit 0
+fi
+# Restored/migrated data: provisioning already done, only the edition
+# note for THIS edition is still owed.
+NOTE_ONLY=0
+[ -f "$MARKER" ] && NOTE_ONLY=1
 
 # Per-PC profile from s26-probe (runs before greetd).
 S26_WIDTH=1366; S26_HEIGHT=768; S26_RENDER_MODE=accelerated
@@ -26,6 +53,8 @@ if [ -f /run/s26/env ]; then
     # shellcheck disable=SC1091
     . /run/s26/env
 fi
+
+if [ "$NOTE_ONLY" = "0" ]; then
 
 # --- 1. Waydroid init (offline, images pre-seeded at build time) ----------
 if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
@@ -40,14 +69,14 @@ fi
 # Normally staged at image-build time; re-stage here covers first-boot
 # init (WAYDROID_INIT_AT_BUILD=0) and bundle updates. Idempotent copies.
 if [ -f /usr/share/s26/bundle/placement.json ]; then
-    log "staging S26 overlay from bundle"
+    log "staging Tab overlay from bundle"
     sudo -n /usr/local/bin/s26-stage-overlay || log "overlay staging reported problems"
 else
-    log "no S26 bundle in image; overlay staging skipped"
+    log "no Tab bundle in image; overlay staging skipped"
 fi
 
-# --- 3. Props: S26 identity + per-PC display/render + lab adb --------------
-PROPS_FILE=/usr/share/s26/s26.props
+# --- 3. Props: Tab identity + per-PC display/render + lab adb --------------
+PROPS_FILE=/usr/share/s26/tab.props
 if [ -f /var/lib/waydroid/waydroid.cfg ]; then
     log "applying props (identity + panel ${S26_WIDTH}x${S26_HEIGHT} + render=$S26_RENDER_MODE)"
     sudo -n python3 - "$PROPS_FILE" "$S26_WIDTH" "$S26_HEIGHT" "$S26_RENDER_MODE" <<'PYEOF' || log "props apply failed"
@@ -83,7 +112,12 @@ PYEOF
     sudo -n waydroid upgrade --offline >/dev/null 2>&1 || true
 fi
 
+fi  # NOTE_ONLY=0: init + overlay + props
+
 # --- 4. Session + provisioning ----------------------------------------------
+# In NOTE_ONLY mode this still runs: s26-provision pushes the edition
+# note for this edition and sets its marker, then firstboot exits fast
+# on later boots.
 if waydroid session start >/dev/null 2>&1; then
     booted=0
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
