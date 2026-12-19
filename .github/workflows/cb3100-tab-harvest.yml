@@ -1,0 +1,47 @@
+name: cb3100-tab-harvest
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  harvest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/share/boost 2>/dev/null || true
+          df -h . | tail -1
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lz4 erofs-utils >/dev/null
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;37.0.0" >/dev/null
+      - name: Tab harvest
+        run: |
+          bash cb3100/tab-harvest.sh > tab-harvest.log 2>&1 || { tail -n 150 tab-harvest.log; exit 1; }
+          tail -n 60 tab-harvest.log
+      - name: Package APKs
+        run: |
+          cd out && zip -qr ../tab-apks.zip apks apks-core framework permissions media fonts identity.txt priv-app-inventory.txt app-inventory.txt framework-jars.txt core-packages.txt userdata-apk-list.txt floating_feature.xml 2>/dev/null || true
+          ls -lh ../tab-apks.zip out/tab-scan.json 2>/dev/null || ls -lh ../tab-apks.zip tab-scan.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tab-harvest-meta
+          path: |
+            out/tab-scan.json
+            out/identity.txt
+            out/priv-app-inventory.txt
+            out/app-inventory.txt
+            out/framework-jars.txt
+            out/core-packages.txt
+            out/userdata-apk-list.txt
+            tab-harvest.log
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tab-apks
+          path: tab-apks.zip
+          retention-days: 14
