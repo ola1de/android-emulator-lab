@@ -250,6 +250,7 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
       if sudo mount -o loop,ro fw/csc-raw.img fw/cscmnt 2>>"fw/csc-$base.log"; then
         sudo cp -r fw/cscmnt/. "fw/csctree/$base/" 2>/dev/null || true
         sudo umount fw/cscmnt || true
+        sudo chmod -R a+rwX "fw/csctree/$base" 2>/dev/null || true
         echo "mount ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
       elif debugfs -R "rdump / fw/csctree/$base" fw/csc-raw.img >>"fw/csc-$base.log" 2>&1 && [ -n "$(find fw/csctree/$base -name '*.apk' | head -1)" ]; then
         echo "debugfs ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
@@ -259,8 +260,8 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
     fi
     rm -f fw/csc-raw.img
   done
-  echo "-- csc apk inventory --"; find fw/csctree -name "*.apk" | head -60
-  find fw/csctree -name "*.apk" | while IFS= read -r F; do
+  echo "-- csc apk inventory --"; find fw/csctree -name "*.apk" 2>/dev/null | head -60 || true
+  find fw/csctree -name "*.apk" 2>/dev/null | while IFS= read -r F; do
     PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
     case " $WANT " in *" $PKG "*) ;; *) continue;; esac
     if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
