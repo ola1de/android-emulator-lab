@@ -1,0 +1,116 @@
+#!/bin/sh
+# s26-firstboot — idempotent S26 provisioning. Safe to run every boot;
+# the heavy steps run once per persistence volume (marker in
+# /var/lib/s26, which tailored persistence keeps).
+#
+# Order matters:
+#  1. Waydroid init from pre-seeded images (offline) if not initialised.
+#  2. Stage the S26 overlay (P/S APKs, framework jars, permission XMLs,
+#     media) BEFORE the container first starts — priv-apps and provider
+#     replacements only take effect on container start.
+#  3. S26 identity props + per-PC display/render props from s26-probe.
+#  4. Start the session, wait for boot_completed, run s26-provision
+#     (U installs, HOME, wallpaper, ringtone, speed-tier tuning).
+set -u
+
+STATE=/var/lib/s26
+MARKER="$STATE/firstboot-done"
+mkdir -p "$STATE" 2>/dev/null || true
+[ -f "$MARKER" ] && exit 0
+
+log() { echo "[s26-firstboot] $*"; }
+
+# Per-PC profile from s26-probe (runs before greetd).
+S26_WIDTH=1366; S26_HEIGHT=768; S26_RENDER_MODE=accelerated
+if [ -f /run/s26/env ]; then
+    # shellcheck disable=SC1091
+    . /run/s26/env
+fi
+
+# --- 1. Waydroid init (offline, images pre-seeded at build time) ----------
+if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
+    log "initialising Waydroid from pre-seeded images"
+    sudo -n waydroid init -f -r lineage -s "${S26_WAYDROID_TYPE:-VANILLA}" \
+        -c "${S26_SYSTEM_OTA:-https://waydroid-atv.github.io/ota/a16-qpr2/system}" \
+        -v "${S26_VENDOR_OTA:-https://waydroid-atv.github.io/ota/a16-qpr2/vendor}" \
+        || log "waydroid init failed; will retry next boot"
+fi
+
+# --- 2. Stage overlay before first container start -------------------------
+# Normally staged at image-build time; re-stage here covers first-boot
+# init (WAYDROID_INIT_AT_BUILD=0) and bundle updates. Idempotent copies.
+if [ -f /usr/share/s26/bundle/placement.json ]; then
+    log "staging S26 overlay from bundle"
+    sudo -n /usr/local/bin/s26-stage-overlay || log "overlay staging reported problems"
+else
+    log "no S26 bundle in image; overlay staging skipped"
+fi
+
+# --- 3. Props: S26 identity + per-PC display/render + lab adb --------------
+PROPS_FILE=/usr/share/s26/s26.props
+if [ -f /var/lib/waydroid/waydroid.cfg ]; then
+    log "applying props (identity + panel ${S26_WIDTH}x${S26_HEIGHT} + render=$S26_RENDER_MODE)"
+    sudo -n python3 - "$PROPS_FILE" "$S26_WIDTH" "$S26_HEIGHT" "$S26_RENDER_MODE" <<'PYEOF' || log "props apply failed"
+import configparser, os, sys
+props = {}
+if os.path.exists(sys.argv[1]):
+    for line in open(sys.argv[1]):
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            k, v = line.split('=', 1)
+            props[k.strip()] = v.strip()
+props['persist.waydroid.width'] = sys.argv[2]
+props['persist.waydroid.height'] = sys.argv[3]
+if sys.argv[4] == 'software':
+    props['ro.hardware.gralloc'] = 'default'
+    props['ro.hardware.egl'] = 'swiftshader'
+else:
+    props['ro.hardware.gralloc'] = 'gbm'
+    props['ro.hardware.egl'] = 'mesa'
+if os.path.exists('/etc/s26-lab-mode'):
+    props['persist.adb.tcp.port'] = '5555'
+    props['service.adb.tcp.port'] = '5555'
+cfg = configparser.ConfigParser()
+cfg.optionxform = str
+cfg.read('/var/lib/waydroid/waydroid.cfg')
+if not cfg.has_section('properties'):
+    cfg.add_section('properties')
+for k, v in props.items():
+    cfg.set('properties', k, v)
+with open('/var/lib/waydroid/waydroid.cfg', 'w') as f:
+    cfg.write(f)
+PYEOF
+    sudo -n waydroid upgrade --offline >/dev/null 2>&1 || true
+fi
+
+# --- 4. Session + provisioning ----------------------------------------------
+if waydroid session start >/dev/null 2>&1; then
+    booted=0
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        if waydroid shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+            booted=1; break
+        fi
+        sleep 3
+    done
+    if [ "$booted" = "1" ]; then
+        # Refine display size from the live compositor mode when available.
+        if command -v wlr-randr >/dev/null 2>&1; then
+            MODE=$(wlr-randr 2>/dev/null | awk '/current/ {print $1; exit}')
+            if [ -n "${MODE:-}" ]; then
+                W=${MODE%x*}; H=${MODE#*x}
+                log "panel mode ${W}x${H} (compositor)"
+                waydroid prop set persist.waydroid.width "$W" 2>/dev/null || true
+                waydroid prop set persist.waydroid.height "$H" 2>/dev/null || true
+            fi
+        fi
+        /usr/local/bin/s26-provision || log "s26-provision reported problems"
+        touch "$MARKER" 2>/dev/null || true
+    else
+        log "Android did not reach boot_completed; provisioning deferred to next boot"
+    fi
+    waydroid session stop >/dev/null 2>&1 || true
+else
+    log "waydroid session start failed; will retry next boot"
+fi
+
+log "done"
