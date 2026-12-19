@@ -58,7 +58,7 @@ jobs:
           SHA=$(sha256sum tab-bundle-v2.zip | cut -d' ' -f1)
           echo "BUNDLE_SHA256=$SHA" | tee bundle-sha.txt
           echo "BUNDLE_SHA256=$SHA" >> $GITHUB_ENV
-          mkdir -p parts && split -b 24M -d -a 2 tab-bundle-v2.zip parts/part-
+          mkdir -p parts && split -b 16M -d -a 2 tab-bundle-v2.zip parts/part-
           (cd parts && sha256sum part-* > parts.sha256)
           cat > parts/README.md <<EOF
           # Tab asset bundle v2 (cb3100)
@@ -87,13 +87,23 @@ jobs:
                   with urllib.request.urlopen(req) as r: return r.status, json.loads(r.read() or b"{}")
               except urllib.error.HTTPError as e:
                   return e.code, json.loads(e.read() or b"{}")
+          import time
           def put(local, repo_path):
-              s, r = api("GET", f"/repos/{REPO}/contents/{repo_path}?ref=main")
-              body = {"message": f"cb3100 bundle-tab {Path(local).name}", "branch": "main",
-                      "content": base64.b64encode(Path(local).read_bytes()).decode()}
-              if s == 200 and isinstance(r, dict) and r.get("sha"): body["sha"] = r["sha"]
-              s, r = api("PUT", f"/repos/{REPO}/contents/{repo_path}", body)
-              print(repo_path, s); assert s in (200, 201), r
+              data = Path(local).read_bytes()
+              import hashlib
+              want = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+              for attempt in range(8):
+                  s, r = api("GET", f"/repos/{REPO}/contents/{repo_path}?ref=main")
+                  if s == 200 and isinstance(r, dict) and r.get("sha") == want:
+                      print(repo_path, "already-current"); return
+                  body = {"message": f"cb3100 bundle-tab {Path(local).name}", "branch": "main",
+                          "content": base64.b64encode(data).decode()}
+                  if s == 200 and isinstance(r, dict) and r.get("sha"): body["sha"] = r["sha"]
+                  s, r = api("PUT", f"/repos/{REPO}/contents/{repo_path}", body)
+                  print(repo_path, s, "attempt", attempt, flush=True)
+                  if s in (200, 201): time.sleep(15); return
+                  time.sleep(60 + attempt * 45)
+              raise SystemExit(f"put failed {repo_path}: {s} {r}")
           parts = sorted(Path("parts").glob("part-*"))
           for p in parts: put(p, f"cb3100/bundle-tab/{p.name}")
           put("parts/parts.sha256", "cb3100/bundle-tab/parts.sha256")
@@ -109,6 +119,7 @@ jobs:
           put("parts/README.md", "cb3100/bundle-tab/README.md")
           PYEOF
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: tab-bundle-v2
           path: |
