@@ -1,6 +1,6 @@
 #!/bin/sh
 # labwc autostart — fallback desktop helpers.
-# Desktop background from S26 assets if present (swaybg optional).
+# Desktop background from Tab assets if present (swaybg optional).
 if [ -f /usr/share/s26/assets/wallpaper.jpg ]; then
     swaybg -i /usr/share/s26/assets/wallpaper.jpg -m fill >/dev/null 2>&1 &
 fi
