@@ -36,6 +36,9 @@ if [ "$B" != "1" ]; then
   echo "TEST_DONE_BOOT_FAILED" >> "$LOG"
   cat "$LOG"; exit 0
 fi
+"$ADB" shell getenforce >> "$LOG" 2>&1 || true
+"$ADB" shell "ls -Z /system/etc/classpaths/bootclasspath.pb /system/etc/classpaths/systemserverclasspath.pb /system/framework/samsung-framework.jar /product/media/bootanimation.zip" >> "$LOG" 2>&1 || true
+"$ADB" shell "echo BOOTCLASSPATH=\$BOOTCLASSPATH" >> "$LOG" 2>&1 || true
 "$ADB" shell settings put secure user_setup_complete 1
 "$ADB" shell settings put global device_provisioned 1
 "$ADB" shell settings put global enable_freeform_support 1
