@@ -8,13 +8,25 @@ LOG="${XDG_RUNTIME_DIR:-/tmp}/s26-session.log"
 exec >>"$LOG" 2>&1
 echo "=== s26-session $(date -Is) ==="
 
+# Edition banner: Open must never be mistaken for private storage.
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        tab.version=open|s26.version=open)
+            echo "Tab Open: NO password — anyone holding this stick can read its data. Use test accounts only; switch to Tab Private before real accounts. See Download/TAB-OPEN.txt inside Tab." > /dev/console 2>/dev/null || true
+            ;;
+        tab.version=private|s26.version=private)
+            echo "Tab Private: encrypted — keep your passphrase and recovery passphrase safe. See Download/TAB-PRIVATE.txt inside Tab." > /dev/console 2>/dev/null || true
+            ;;
+    esac
+done
+
 # Honest-tier banner: say plainly on the console when this PC is in a
 # slower tier, instead of letting the user guess why it lags.
 if [ -f /run/s26/software-render ]; then
-    echo "S26: software rendering on this PC (no usable GPU acceleration). See Download/S26-SAFE-GRAPHICS.txt inside S26." > /dev/console 2>/dev/null || true
+    echo "Tab: software rendering on this PC (no usable GPU acceleration). See Download/TAB-SAFE-GRAPHICS.txt inside Tab." > /dev/console 2>/dev/null || true
 fi
 if [ -f /run/s26/slow-stick ]; then
-    echo "S26: this USB stick measured slow; settings adjusted. See Download/S26-SLOW-STICK.txt inside S26." > /dev/console 2>/dev/null || true
+    echo "Tab: this USB stick measured slow; settings adjusted. See Download/TAB-SLOW-STICK.txt inside Tab." > /dev/console 2>/dev/null || true
 fi
 
 # PipeWire/WirePlumber are socket-activated user services; start them now so
@@ -55,5 +67,5 @@ mkdir -p "${XDG_RUNTIME_DIR:-/tmp}"
 touch "${XDG_RUNTIME_DIR:-/tmp}/s26-want-desktop"
 # Best effort: start labwc nested is not possible under cage; exit and let
 # the user pick the GRUB fallback entry, with a clear console message.
-echo "S26: Android failed to start. Reboot and choose 'S26 fallback desktop' in the boot menu, or press Ctrl+Alt+F2 and run: s26-fallback" > /dev/console 2>/dev/null || true
+echo "Tab: Android failed to start. Reboot and choose 'Tab Fallback desktop' in the boot menu, or press Ctrl+Alt+F2 and run: s26-fallback" > /dev/console 2>/dev/null || true
 exit 1
