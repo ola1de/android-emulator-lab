@@ -162,13 +162,15 @@ debugfs -w -R "sif /etc/fstab.ranchu mode 0100644" "$VENDIMG" 2>/dev/null
 debugfs -R "cat /etc/fstab.ranchu" "$VENDIMG" 2>/dev/null | grep -c avb || echo "fstab avb stripped"
 
 echo "== 9. vbmeta (testkey-signed, AVB flags 3) + VerifiedBootParams =="
-# fs_mgr rejects unsigned (NONE) vbmeta: sign with the AOSP test key like stock.
-if [ ! -f build/testkey_rsa2048.pk8 ]; then
-  curl -sL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/testkey.pk8?format=TEXT" | base64 -d > build/testkey_rsa2048.pk8
+# fs_mgr rejects unsigned (NONE) vbmeta, and libavb only verifies RSA keys
+# with exponent 65537 (the AOSP testkey has e=3 and fails verification).
+# Sign with a locally generated e=65537 RSA2048 key.
+if [ ! -f build/s26_vbmeta_key.pk8 ]; then
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out build/s26_vbmeta_key.pk8 2>/dev/null
 fi
-python3 build/avbtool.py make_vbmeta_image --algorithm SHA256_RSA2048 --key build/testkey_rsa2048.pk8 --flags 3 --padding_size 4096 --output "$WORK/vbmeta.img"
+python3 build/avbtool.py make_vbmeta_image --algorithm SHA256_RSA2048 --key build/s26_vbmeta_key.pk8 --flags 3 --padding_size 4096 --output "$WORK/vbmeta.img"
 DIGEST=$(python3 build/avbtool.py calculate_vbmeta_digest --image "$WORK/vbmeta.img")
-python3 build/avbtool.py extract_public_key --key build/testkey_rsa2048.pk8 --output "$WORK/testkey.avbpubkey"
+python3 build/avbtool.py extract_public_key --key build/s26_vbmeta_key.pk8 --output "$WORK/testkey.avbpubkey"
 PKDIGEST=$(sha1sum "$WORK/testkey.avbpubkey" | cut -d' ' -f1)
 SIZE=$(python3 - "$WORK/vbmeta.img" <<'PYEOF'
 import struct, sys
