@@ -1,0 +1,6 @@
+# S26 live-system defaults (sourced by provisioning scripts).
+S26_WAYDROID_TYPE=VANILLA
+S26_SYSTEM_OTA=https://waydroid-atv.github.io/ota/a16-qpr2/system
+S26_VENDOR_OTA=https://waydroid-atv.github.io/ota/a16-qpr2/vendor
+S26_ANDROID_TRACK=a16-qpr2
+S26_BUNDLE=/usr/share/s26/bundle
