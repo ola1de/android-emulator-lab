@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""s26-probe — per-PC hardware adaptation for the S26 Universal USB.
+
+Runs as root on every boot (cheap fast path; the stick benchmark runs
+only when a profile has no speed tier yet). Detects GPU render nodes and
+drivers, Wi-Fi/Bluetooth/audio chips, panel native resolution, RAM and
+the boot stick's USB link speed, then writes a per-PC profile JSON under
+/var/lib/s26/profiles/ (persisted) keyed by a hash of DMI product+serial
+(the raw serial is never stored).
+
+Outputs consumed later in the boot:
+  /run/s26/profile.json     copy for this boot (kiosk/provision read it)
+  /run/s26/env              shell exports: S26_RENDER_MODE, S26_DRM_DEVICE,
+                            S26_WLR_DRM_DEVICES, S26_WIDTH, S26_HEIGHT,
+                            S26_FLEEX, S26_SPEED_TIER
+  /var/lib/waydroid/waydroid.cfg  [waydroid] drm_device pinned to the
+                            integrated GPU on hybrids; [properties]
+                            software-rendering props when required.
+
+Mechanisms (see NOTES.md): Waydroid's getDriNode() honours the
+[waydroid] drm_device key in waydroid.cfg and otherwise scans
+/dev/dri/renderD* skipping the proprietary nvidia driver. Software
+rendering is forced with ro.hardware.gralloc=default +
+ro.hardware.egl=swiftshader in [properties]. The host compositor
+(cage/wlroots) is pinned with WLR_DRM_DEVICES.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path("/var/lib/s26")
+RUN = Path("/run/s26")
+WAYDROID_CFG = Path("/var/lib/waydroid/waydroid.cfg")
+
+# Mesa/GBM-accelerated kernel drivers Waydroid can use.
+ACCEL_DRIVERS = {"i915", "xe", "amdgpu", "radeon", "virtio_gpu", "vmwgfx", "panfrost", "lima"}
+# Present but treated as software-rendering for Waydroid (nouveau GBM is
+# unreliable for the Android gralloc path; proprietary nvidia is absent
+# from this image by design).
+SOFTWARE_DRIVERS = {"nouveau", "nvidia"}
+
+
+def run(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def read(p, default=""):
+    try:
+        return Path(p).read_text().strip()
+    except Exception:
+        return default
+
+
+def dmi():
+    base = "/sys/devices/virtual/dmi/id"
+    product = read(f"{base}/product_name")
+    board = read(f"{base}/board_name")
+    vendor = read(f"{base}/sys_vendor")
+    serial = read(f"{base}/product_serial")
+    key_src = f"{vendor}|{product}|{board}|{serial}"
+    key = hashlib.sha256(key_src.encode()).hexdigest()[:16]
+    return {"vendor": vendor, "product": product, "board": board, "key": key}
+
+
+def is_fleex(d):
+    blob = f"{d['vendor']} {d['product']} {d['board']}".lower()
+    return ("fleex" in blob or "octopus" in blob
+            or ("dell" in blob and "3100" in blob)
+            or ("chromebook 3100" in blob))
+
+
+def render_nodes():
+    nodes = []
+    for p in sorted(Path("/dev/dri").glob("renderD*")):
+        uevent = read(f"/sys/class/drm/{p.name}/device/uevent")
+        m = re.search(r"DRIVER=(\S+)", uevent)
+        driver = m.group(1) if m else "unknown"
+        pci = ""
+        m2 = re.search(r"PCI_SLOT_NAME=(\S+)", uevent)
+        if m2:
+            pci = m2.group(1)
+        # boot_vga=1 marks the firmware/boot (integrated) GPU on hybrids.
+        boot_vga = read(f"/sys/class/drm/{p.name}/device/boot_vga") == "1"
+        card = ""
+        for c in Path("/sys/class/drm").glob("card[0-9]*"):
+            if (c / "device").exists():
+                try:
+                    if os.path.realpath(c / "device") == os.path.realpath(f"/sys/class/drm/{p.name}/device"):
+                        card = f"/dev/dri/{c.name}"
+                except Exception:
+                    pass
+        nodes.append({"node": str(p), "driver": driver, "pci": pci,
+                      "boot_vga": boot_vga, "card": card})
+    return nodes
+
+
+def panel_mode():
+    """Preferred mode from DRM sysfs (first listed mode is preferred)."""
+    best = None
+    for modes in sorted(Path("/sys/class/drm").glob("card[0-9]*-*/modes")):
+        status = read(str(modes.parent / "status"))
+        if status != "connected":
+            continue
+        lines = read(str(modes)).splitlines()
+        if lines:
+            m = re.match(r"(\d+)x(\d+)", lines[0])
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if best is None or w * h > best[0] * best[1]:
+                    best = (w, h)
+    return best
+
+
+def boot_usb_speed():
+    """USB link speed (Mbps) of the device hosting /live, best effort."""
+    src = run(["findmnt", "-n", "-o", "SOURCE", "/live/persistence"], timeout=5)
+    if not src:
+        src = run(["findmnt", "-n", "-o", "SOURCE", "/"], timeout=5)
+    # Walk from the block device up to a USB device speed file.
+    dev = re.sub(r"p?\d+$", "", Path(src).name) if src else ""
+    for base in [f"/sys/block/{dev}", f"/sys/block/{Path(src).name}"]:
+        p = Path(base)
+        if not p.exists():
+            continue
+        real = Path(os.path.realpath(p))
+        for parent in [real] + list(real.parents):
+            speed = parent / "speed"
+            if speed.exists():
+                v = read(str(speed))
+                if v.isdigit():
+                    return int(v)
+    out = run(["lsusb", "-t"], timeout=5)
+    m = re.search(r"(\d+)M", out)
+    return int(m.group(1)) if m else None
+
+
+def pci_inventory():
+    out = run(["lspci", "-nn"], timeout=10)
+    wifi, bt_audio = [], []
+    for line in out.splitlines():
+        low = line.lower()
+        if "network controller" in low or "wireless" in low or "802.11" in low:
+            wifi.append(line.strip())
+        if "audio device" in low or "multimedia" in low:
+            bt_audio.append(line.strip())
+    bt = run(["lsusb"], timeout=5)
+    bt_lines = [l.strip() for l in bt.splitlines() if "bluetooth" in l.lower()]
+    return {"wifi_pci": wifi, "audio_pci": bt_audio, "bluetooth_usb": bt_lines}
+
+
+def persistence_mount():
+    for p in sorted(Path("/live/persistence").glob("*")):
+        if p.is_dir() and os.access(p, os.W_OK):
+            return p
+    return None
+
+
+def benchmark(persist_dir):
+    """Bounded stick benchmark. Returns dict or None. Total cap ~45 s."""
+    if persist_dir is None:
+        return {"tier": "unknown-nopersist", "note": "no persistence volume; benchmark skipped"}
+    tmp = persist_dir / ".s26-bench"
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return {"tier": "unknown", "note": "benchmark dir not writable"}
+    result = {}
+    try:
+        # Sequential write: 256 MB.
+        t0 = time.time()
+        subprocess.run(["dd", "if=/dev/zero", f"of={tmp}/seq.bin", "bs=1M",
+                        "count=256", "conv=fsync"], capture_output=True, timeout=30)
+        dt = max(time.time() - t0, 0.01)
+        result["seq_write_mbs"] = round(256 / dt, 2)
+        # Small-file write: 200 x 4 KiB with fsync per file (random-write proxy).
+        t0 = time.time()
+        payload = b"\0" * 4096
+        for i in range(200):
+            if time.time() - t0 > 20:
+                break
+            with open(tmp / f"small-{i:03d}", "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+        dt = max(time.time() - t0, 0.01)
+        done = len(list(tmp.glob("small-*")))
+        result["small_files"] = done
+        result["small_write_mbs"] = round((done * 4096) / dt / 1e6, 3)
+        sw = result["small_write_mbs"]
+        result["tier"] = "fast" if sw >= 10 else ("medium" if sw >= 3 else "slow")
+    except Exception as e:
+        result = {"tier": "unknown", "note": f"benchmark failed: {e}"}
+    finally:
+        try:
+            for f in tmp.glob("*"):
+                f.unlink()
+            tmp.rmdir()
+        except Exception:
+            pass
+    return result
+
+
+def windows_dual_detect():
+    """Detect an internal Windows NTFS partition read-only (blkid only;
+    nothing is mounted). S26 never writes to internal disks."""
+    out = run(["blkid", "-t", "TYPE=ntfs", "-o", "device"], timeout=5)
+    parts = [l.strip() for l in out.splitlines() if l.strip()]
+    # Exclude NTFS on the boot stick itself (removable USB): internal
+    # disks are the dual-OS signal.
+    internal = []
+    for p in parts:
+        parent = re.sub(r"p?\d+$", "", Path(p).name)
+        rm = read(f"/sys/block/{parent}/removable")
+        if rm == "0":
+            internal.append(p)
+    return internal
+
+
+def shared_bind():
+    """Expose the exFAT S26-SHARED partition to Android storage.
+
+    /mnt/s26-shared is automounted by label (systemd automount unit).
+    Bind-mounting it onto the Waydroid media dir makes it appear in
+    Android Files/Gallery as S26-Shared, while Windows sees the same
+    partition as a normal drive. The shared area is unencrypted by
+    design and labelled not-private everywhere it is described.
+    """
+    label = Path("/dev/disk/by-label/S26-SHARED")
+    if not label.exists():
+        return "no S26-SHARED partition"
+    mnt = Path("/mnt/s26-shared")
+    mnt.mkdir(parents=True, exist_ok=True)
+    run(["mount", str(mnt)], timeout=10)  # triggers automount unit
+    if not os.path.ismount(mnt):
+        run(["mount", "-t", "exfat", "-o", "rw,uid=1000,gid=1000,umask=0002,noatime",
+             str(label), str(mnt)], timeout=10)
+    target = Path("/home/s26/.local/share/waydroid/data/media/0/S26-Shared")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        if not os.path.ismount(target):
+            run(["mount", "--bind", str(mnt), str(target)], timeout=10)
+        return "shared bound to Android media/S26-Shared" if os.path.ismount(target) else "shared mount failed"
+    except Exception as e:
+        return f"shared bind failed: {e}"
+
+
+def set_waydroid_cfg(drm_device, software):
+    if not WAYDROID_CFG.exists():
+        return "waydroid.cfg absent (first-boot init will apply profile later)"
+    import configparser
+    cfg = configparser.ConfigParser()
+    cfg.optionxform = str
+    cfg.read(WAYDROID_CFG)
+    if not cfg.has_section("waydroid"):
+        cfg.add_section("waydroid")
+    if drm_device:
+        cfg.set("waydroid", "drm_device", drm_device)
+    if not cfg.has_section("properties"):
+        cfg.add_section("properties")
+    if software:
+        cfg.set("properties", "ro.hardware.gralloc", "default")
+        cfg.set("properties", "ro.hardware.egl", "swiftshader")
+    else:
+        cfg.set("properties", "ro.hardware.gralloc", "gbm")
+        cfg.set("properties", "ro.hardware.egl", "mesa")
+    with open(WAYDROID_CFG, "w") as f:
+        cfg.write(f)
+    return "waydroid.cfg updated"
+
+
+def main():
+    RUN.mkdir(parents=True, exist_ok=True)
+    (STATE / "profiles").mkdir(parents=True, exist_ok=True)
+    cmdline = read("/proc/cmdline")
+    version = "private" if "s26.version=private" in cmdline else ("open" if "s26.version=open" in cmdline else "fresh")
+    safe_graphics = "s26.graphics=safe" in cmdline or "nomodeset" in cmdline
+    nobench = "s26.nobench" in cmdline or (STATE / "skip-bench").exists()
+
+    d = dmi()
+    fleex = is_fleex(d)
+    nodes = render_nodes()
+    accel = [n for n in nodes if n["driver"] in ACCEL_DRIVERS]
+    # Integrated GPU preference: boot_vga first, then node order.
+    accel.sort(key=lambda n: (not n["boot_vga"], n["node"]))
+    chosen = accel[0] if accel else None
+    software = safe_graphics or chosen is None
+    software_reason = ""
+    if safe_graphics:
+        software_reason = "safe-graphics boot entry selected"
+    elif chosen is None:
+        drivers = ",".join(sorted({n["driver"] for n in nodes})) or "none"
+        software_reason = f"no Mesa-accelerated render node (drivers: {drivers}); NVIDIA-only PCs use software rendering"
+
+    mode = panel_mode() or ((1366, 768) if fleex else (1920, 1080))
+    ram_kb = 0
+    m = re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))
+    if m:
+        ram_kb = int(m.group(1))
+
+    profile_path = STATE / "profiles" / f"{d['key']}.json"
+    old = {}
+    if profile_path.exists():
+        try:
+            old = json.loads(profile_path.read_text())
+        except Exception:
+            old = {}
+
+    persist_dir = persistence_mount()
+    # noatime on the persistence volume (flash write reduction).
+    if persist_dir is not None:
+        run(["mount", "-o", "remount,noatime", str(persist_dir)], timeout=5)
+
+    bench = old.get("benchmark")
+    if not bench or bench.get("tier") in ("unknown", "unknown-nopersist"):
+        bench = {"tier": "skipped", "note": "s26.nobench / skip-bench flag"} if nobench else benchmark(persist_dir)
+
+    cfg_note = set_waydroid_cfg(chosen["node"] if chosen and not software else None, software)
+
+    win_parts = windows_dual_detect()
+    shared_note = shared_bind()
+
+    profile = {
+        "schema": 1,
+        "pc_key": d["key"],
+        "vendor": d["vendor"],
+        "product": d["product"],
+        "board": d["board"],
+        "fleex": fleex,
+        "s26_version": version,
+        "windows_dual": bool(win_parts),
+        "windows_ntfs_partitions": win_parts,
+        "rtc_mode": "utc-expected",
+        "rtc_note": ("S26 uses UTC RTC. Windows dual-OS PCs need RealTimeIsUniversal=1 "
+                     "via DUALOS-WINDOWS-PREP.ps1 or the Windows clock may shift. "
+                     "S26 cannot read the Windows registry to verify this."),
+        "shared_partition": shared_note,
+        "ram_mb": ram_kb // 1024,
+        "render_nodes": nodes,
+        "chosen_render_node": chosen["node"] if chosen else None,
+        "render_mode": "software" if software else "accelerated",
+        "software_reason": software_reason,
+        "panel": {"width": mode[0], "height": mode[1]},
+        "usb_speed_mbps": boot_usb_speed(),
+        "persistence": str(persist_dir) if persist_dir else None,
+        "benchmark": bench,
+        "waydroid_cfg": cfg_note,
+        "inventory": pci_inventory(),
+        "probed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    profile_path.write_text(json.dumps(profile, indent=2))
+    (RUN / "profile.json").write_text(json.dumps(profile, indent=2))
+
+    wlr = chosen["card"] if chosen and chosen["card"] else ""
+    env = [
+        f"S26_RENDER_MODE={'software' if software else 'accelerated'}",
+        f"S26_DRM_DEVICE={chosen['node'] if chosen else ''}",
+        f"S26_WLR_DRM_DEVICES={wlr}",
+        f"S26_WIDTH={mode[0]}",
+        f"S26_HEIGHT={mode[1]}",
+        f"S26_FLEEX={'1' if fleex else '0'}",
+        f"S26_SPEED_TIER={bench.get('tier', 'unknown')}",
+        f"S26_PC_KEY={d['key']}",
+    ]
+    (RUN / "env").write_text("\n".join(env) + "\n")
+
+    if fleex:
+        (RUN / "fleex").touch()
+    if software:
+        (RUN / "software-render").touch()
+        (RUN / "software-render-reason.txt").write_text(software_reason + "\n")
+    if bench.get("tier") == "slow":
+        (RUN / "slow-stick").touch()
+
+    print(f"[s26-probe] pc={d['key']} fleex={fleex} render={'software' if software else 'accelerated'} "
+          f"node={chosen['node'] if chosen else '-'} panel={mode[0]}x{mode[1]} tier={bench.get('tier')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
