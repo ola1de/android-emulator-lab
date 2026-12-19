@@ -1,0 +1,17 @@
+# S26 identity props — cosmetic subset ONLY.
+# Applied to /var/lib/waydroid/waydroid.cfg [properties] by s26-firstboot.
+# The fingerprint family (ro.build.fingerprint etc.) is deliberately NOT
+# touched: WayDroid-ATV spoofs a Pixel Tablet fingerprint so Google
+# sign-in works without Play certification, and prop spoofing cannot pass
+# Play Integrity hardware attestation anyway. See DESIGN.md §6.
+ro.product.brand=samsung
+ro.product.manufacturer=samsung
+ro.product.model=SM-S942B
+ro.product.name=s26x
+ro.product.device=s26x
+ro.build.product=s26x
+# Fullscreen takeover, no multi-window (Waydroid seamless mode is A13-only
+# in ATV builds and unwanted here).
+persist.waydroid.multi_windows=false
+# Fake battery is handled by the image; keep host volume sync behaviour.
+persist.waydroid.reverse_portal=false
