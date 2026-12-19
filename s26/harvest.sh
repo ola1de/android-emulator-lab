@@ -9,8 +9,10 @@ mkdir -p fw assets/apks assets/fonts assets/media/wallpapers assets/media/audio 
 
 echo "== download firmware =="
 "$SAM" download --model SM-X946B --region EUX --select ap --out-dir fw/ap 2>&1 | tail -2
-"$SAM" download --model SM-X946B --region EUX --select userdata --out-dir fw/userdata 2>&1 | tail -2
-ls -lh fw/ap fw/userdata
+# Tab EUX firmware ships no USERDATA component (bl/ap/cp/csc/home_csc only);
+# core apps then come from AP preload discovery below. Non-fatal.
+"$SAM" download --model SM-X946B --region EUX --select userdata --out-dir fw/userdata 2>&1 | tail -2 || echo "no USERDATA component (expected on Tab EUX)"
+ls -lh fw/ap fw/userdata 2>/dev/null || true
 
 echo "== extract AP super =="
 mkdir -p fw/apx fw/lp
@@ -100,6 +102,8 @@ echo "-- priv-app inventory (for Tab adaptation) --"
 find fw/tree -path "*priv-app*" -name "*.apk" | sed 's|fw/tree/||' | sort | head -120
 
 echo "== harvest USERDATA core apps =="
+: > assets/core-packages.txt
+if ls fw/userdata/USERDATA_*.tar.md5 >/dev/null 2>&1; then
 mkdir -p fw/udx fw/udtree
 tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx userdata.img.lz4 2>/dev/null || tar -xf fw/userdata/USERDATA_*.tar.md5 -C fw/udx
 lz4 -dc fw/udx/userdata.img.lz4 > fw/userdata.img
@@ -155,6 +159,26 @@ done < fw/udmnt/apk_list_userdata.txt
 sort -u assets/core-packages.txt -o assets/core-packages.txt
 sudo umount fw/udmnt || true
 rm -f fw/userdata-raw.img
+fi
+cat assets/core-packages.txt
+# Core-app fallback without USERDATA: KEEP dirs inside AP trees (product preload etc.)
+AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
+KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser VoiceNote_5.0 SmartReminder SmartThings Tips"
+for d in $KEEP; do
+  F=$(find fw/tree -path "*/$d/*.apk" | head -1)
+  [ -z "$F" ] && F=$(find fw/tree -iname "*$d*.apk" | head -1)
+  if [ -n "$F" ]; then
+    PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1)
+    if [ -n "$PKG" ] && [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+      mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+      echo "$PKG" >> assets/core-packages.txt
+      echo "ap-core: $PKG <- $F"
+    fi
+  else
+    echo "ap-core MISSING $d"
+  fi
+done
+sort -u assets/core-packages.txt -o assets/core-packages.txt
 cat assets/core-packages.txt
 
 echo "== fonts =="
