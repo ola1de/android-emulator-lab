@@ -1,8 +1,8 @@
 #!/bin/sh
 # s26-mount-windows-ro — mount the internal Windows NTFS partition
-# READ-ONLY, on explicit user action only (fallback desktop). S26 never
+# READ-ONLY, on explicit user action only (fallback desktop). Tab never
 # auto-mounts internal disks and never writes to them: Windows 11 owns
-# the internal drive permanently; S26 lives on the USB stick.
+# the internal drive permanently; Tab lives on the USB stick.
 #
 # Usage: s26-mount-windows-ro [device]
 #   No device: list NTFS partitions and stop (nothing is mounted).
@@ -24,7 +24,7 @@ if [ $# -eq 0 ]; then
     blkid -t TYPE=ntfs -o device 2>/dev/null || true
     echo
     echo "To mount one read-only:  sudo s26-mount-windows-ro /dev/<partition>"
-    echo "S26 never writes to internal disks. Windows files stay Windows'."
+    echo "Tab never writes to internal disks. Windows files stay Windows'."
     exit 0
 fi
 
