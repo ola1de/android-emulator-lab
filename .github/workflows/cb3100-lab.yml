@@ -250,33 +250,33 @@ jobs:
         if: inputs.mode == 'full' && inputs.image_url_tab_private == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-tab-private
-          path: cb3100-image-tab-private
+          name: cb3100-image-tab_private
+          path: cb3100-image-tab_private
 
       - name: Download Tab-Open image (same run)
         if: inputs.mode == 'full' && inputs.image_url_tab_open == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-tab-open
-          path: cb3100-image-tab-open
+          name: cb3100-image-tab_open
+          path: cb3100-image-tab_open
 
       - name: Download Tab-Private image artifact (cross-run, if requested)
         if: inputs.mode == 'full' && inputs.image_run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-tab-private
+          name: cb3100-image-tab_private
           run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          path: cb3100-image-tab-private
+          path: cb3100-image-tab_private
 
       - name: Download Tab-Open image artifact (cross-run, if requested)
         if: inputs.mode == 'full' && inputs.image_run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-image-tab-open
+          name: cb3100-image-tab_open
           run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          path: cb3100-image-tab-open
+          path: cb3100-image-tab_open
 
       - name: Obtain images
         env:
@@ -317,8 +317,8 @@ jobs:
           IMG_PRIV=""; IMG_OPEN=""
           [ -n "$IMAGE_URL_PRIVATE" ] && IMG_PRIV=$(fetch_url "$IMAGE_URL_PRIVATE" cb3100-tab-private)
           [ -n "$IMAGE_URL_OPEN" ] && IMG_OPEN=$(fetch_url "$IMAGE_URL_OPEN" cb3100-tab-open)
-          [ -z "$IMG_PRIV" ] && IMG_PRIV=$(find_in cb3100-image-tab-private)
-          [ -z "$IMG_OPEN" ] && IMG_OPEN=$(find_in cb3100-image-tab-open)
+          [ -z "$IMG_PRIV" ] && IMG_PRIV=$(find_in cb3100-image-tab_private)
+          [ -z "$IMG_OPEN" ] && IMG_OPEN=$(find_in cb3100-image-tab_open)
           echo "IMAGE_TAB_PRIVATE=$IMG_PRIV"
           echo "IMAGE_TAB_OPEN=$IMG_OPEN"
           if [ -z "$IMG_PRIV" ] && [ -z "$IMG_OPEN" ]; then
