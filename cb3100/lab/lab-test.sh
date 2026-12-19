@@ -519,6 +519,7 @@ luks_unlock() {
   local submit_t=0 method=""
   log "[$prof] waiting for LUKS prompt (wrong_count=$wrong_count)"
   for i in $(seq 1 30); do
+    if serial_has "Failed to boot both|you need to load the kernel"; then log "[$prof] GRUB kernel error before LUKS prompt; aborting unlock"; jsetp "$prof" luks_prompt "grub-kernel-error"; jsetp "$prof" luks_unlock_ok "0-grub-kernel-error"; return 1; fi
     if serial_has "Enter passphrase|Please unlock|passphrase for|Unlocking|Cryptsetup|cryptsetup"; then method="serial-prompt-seen"; break; fi
     if serial_has "CB3100_READY"; then log "[$prof] ready without prompt?!"; jsetp "$prof" luks_prompt "absent-ready"; jsetp "$prof" luks_unlock_ok "0-no-prompt"; return 1; fi
     sleep 4
@@ -537,15 +538,19 @@ luks_unlock() {
   for w in $(seq 1 "$wrong_count"); do
     submit_pass "$WRONG_PASS" "wrong-$w"
     sleep 10; qemu_screendump "$prof-00l-wrong-pass-$w"
-    if serial_has "No key available|incorrect|Failed|Enter passphrase|try again"; then
-      jsetp "$prof" "wrong_pass_${w}_retry_evidence" "serial retry prompt after wrong passphrase $w"
+    if serial_has "No key available with this passphrase"; then
+      jsetp "$prof" "wrong_pass_${w}_retry_evidence" "cryptsetup: No key available with this passphrase (serial)"
     else
-      jsetp "$prof" "wrong_pass_${w}_retry_evidence" "frame evidence $prof-00l-wrong-pass-$w.png (inspect manually)"
+      jsetp "$prof" "wrong_pass_${w}_retry_evidence" "NO cryptsetup rejection in serial (frame $prof-00l-wrong-pass-$w.png inspect manually)"
     fi
-    if serial_has "CB3100_READY" || ssh_up; then
+    if ! serial_has "Linux version"; then
+      jsetp "$prof" "wrong_pass_${w}_still_locked" "0-NO-KERNEL-BOOT-PROOF-INVALID"; locked_all=0
+    elif serial_has "CB3100_READY" || ssh_up; then
       jsetp "$prof" "wrong_pass_${w}_still_locked" "0-BOOTED-DESPITE-WRONG-PASS"; locked_all=0
-    else
+    elif serial_has "No key available with this passphrase"; then
       jsetp "$prof" "wrong_pass_${w}_still_locked" "1"
+    else
+      jsetp "$prof" "wrong_pass_${w}_still_locked" "0-NO-CRYPTSETUP-REJECTION"; locked_all=0
     fi
     log "[$prof] wrong attempt $w: still_locked=$(vget "d['profiles'].get('$prof',{}).get('wrong_pass_${w}_still_locked','?')")"
   done
