@@ -200,6 +200,22 @@ find fw/tree -name "*.apk" | while IFS= read -r F; do
 done
 sort -u assets/samsung-packages.txt -o assets/samsung-packages.txt
 wc -l assets/samsung-packages.txt; ls assets/apks | wc -l
+# Samsung Settings: package is com.android.settings (not com.samsung.*), so
+# the harvest-all scan above misses it. Harvest SecSettings explicitly; the
+# build installs a sharedUserId-stripped patched variant (patched/) and
+# removes stock SettingsGoogle so Samsung Settings is the live Settings.
+echo "-- Samsung Settings (SecSettings) --"
+find fw/tree -iname "*Settings*.apk" | grep -i "priv-app" | head -20 || true
+SECSET=$(find fw/tree -iname "SecSettings*.apk" | head -1)
+if [ -n "$SECSET" ]; then
+  PKG=$("$AAPT2" dump packagename "$SECSET" 2>/dev/null | head -1)
+  echo "SecSettings candidate: $SECSET pkg=$PKG"
+  mkdir -p assets/apks/com.android.settings
+  cp "$(dirname "$SECSET")"/*.apk assets/apks/com.android.settings/ 2>/dev/null || cp "$SECSET" assets/apks/com.android.settings/
+  ls -lh assets/apks/com.android.settings/
+else
+  echo "SecSettings NOT FOUND in AP trees"
+fi
 # CSC preload scan: Samsung core apps may ship in the CSC image preloads.
 if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
   echo "-- CSC preload scan --"
@@ -265,6 +281,8 @@ grep -rh "model=" fw/tree --include=build.prop 2>/dev/null | sort -u | head -20 
 : > assets/identity.txt
 # fingerprint + build id from system build.prop
 grep -hE "^(ro\.build\.fingerprint|ro\.build\.id|ro\.build\.version\.incremental)=" $SYS/build.prop >> assets/identity.txt 2>/dev/null || true
+# One UI / SEP version props for Settings > About tablet (Software information)
+grep -hE "^ro\.build\.version\.(oneui|sem)=" $SYS/build.prop >> assets/identity.txt 2>/dev/null || true
 # model/device/name: prefer product partition keys, then any partition
 for key in model device name; do
   V=$(grep -rh "^ro.product.product.$key=" fw/tree --include=build.prop 2>/dev/null | head -1 | cut -d= -f2) || true
