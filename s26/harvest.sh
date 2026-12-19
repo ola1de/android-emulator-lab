@@ -161,24 +161,23 @@ sudo umount fw/udmnt || true
 rm -f fw/userdata-raw.img
 fi
 cat assets/core-packages.txt
-# Core-app fallback without USERDATA: KEEP dirs inside AP trees (product preload etc.)
+# Core-app fallback without USERDATA: package-name scan of AP trees.
+# Tab dir names differ (ClockPack_v80, GalaxyApps_Tablet, ...), so match by
+# package, not directory. Also covers SBrowser/Notes/SmartThings preloads.
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
-KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser VoiceNote_5.0 SmartReminder SmartThings Tips"
-for d in $KEEP; do
-  F=$(find fw/tree -path "*/$d/*.apk" | head -1)
-  [ -z "$F" ] && F=$(find fw/tree -iname "*$d*.apk" | head -1)
-  if [ -n "$F" ]; then
-    PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1)
-    if [ -n "$PKG" ] && [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
-      mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
-      echo "$PKG" >> assets/core-packages.txt
-      echo "ap-core: $PKG <- $F"
-    fi
-  else
-    echo "ap-core MISSING $d"
+WANT="com.sec.android.app.clockpackage com.samsung.android.calendar com.sec.android.app.popupcalculator com.samsung.android.app.notes com.sec.android.app.sbrowser com.sec.android.app.voicenote com.samsung.android.app.reminder com.samsung.android.app.tips com.samsung.android.oneconnect com.sec.android.app.samsungapps com.samsung.android.game.gametools com.samsung.android.themestore com.google.android.callcore com.samsung.android.app.paynow com.samsung.android.service.stplatform"
+echo "-- package scan for core apps --"
+find fw/tree -name "*.apk" | while IFS= read -r F; do
+  PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1)
+  case " $WANT " in *" $PKG "*) ;; *) continue;; esac
+  if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+    mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+    echo "$PKG" >> assets/core-packages.txt
+    echo "ap-core: $PKG <- $F"
   fi
 done
 sort -u assets/core-packages.txt -o assets/core-packages.txt
+for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "ap-core MISSING $p"; done
 cat assets/core-packages.txt
 
 echo "== fonts =="
