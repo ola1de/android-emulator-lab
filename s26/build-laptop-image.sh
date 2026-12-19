@@ -172,6 +172,12 @@ if overlap:
 PYEOF
 for j in assets/framework/*.jar; do putS "$j" "/system/framework/$(basename "$j")"; done
 for x in assets/permissions/*.xml; do putS "$x" "/system/etc/permissions/$(basename "$x")"; done
+# Priv-app allowlists are partition-scoped: product priv-apps need their
+# allowlist entries in /product/etc/permissions (run24 fatal: 385 missing
+# pairs at onSystemReady). Ship Samsung's privapp XMLs + the generated
+# s26 allowlist (from run24's authoritative missing-pairs list) there too.
+for x in assets/permissions/privapp-permissions*.xml; do putP "$x" "/etc/permissions/$(basename "$x")"; done
+putP privapp-permissions-s26.xml "/etc/permissions/privapp-permissions-s26.xml"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
