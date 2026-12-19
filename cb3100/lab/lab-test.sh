@@ -1,49 +1,59 @@
 #!/usr/bin/env bash
-# cb3100 lab test driver v3 — runs INSIDE the GitHub Actions runner.
+# cb3100 lab test driver v4 — Tab re-base (Route A, user 19 Dec 2026 08:35 WAT).
+# Runs INSIDE the GitHub Actions runner.
 #
-# TWO ISO EDITIONS (user pivot 19 Dec 2026 08:28 WAT; spec
-# S26-Universal-USB-Spec-19Dec2026.md). The deliverable is two ISO files
-# from one S26 core; ONE edition sits on the stick at a time:
-#   S26-Private — LUKS persistence (inner ext4 label s26priv), passphrase
-#                 at boot. Lab ISO: S26-Private-lab.iso (EDITION=private).
-#   S26-Open    — plain persistence (ext4 label s26open), no password.
-#                 Lab ISO: S26-Open-lab.iso (EDITION=open).
-# Each edition's stick = edition ISO (USB boot) + ONLY that edition's
-# persistence disk + exFAT shared disk. The old dual-partition stick
-# (both persistence volumes attached, GRUB picks a persona) is superseded;
-# this harness never attaches both edition volumes to one boot and never
-# presents combined-stick results as deliverable evidence.
+# Galaxy Tab S12 Ultra software (SM-X946B, X946BXXS3AZL3) on the Dell
+# Chromebook 3100 universal-USB stick. Spec:
+# Tab-Universal-USB-Spec-19Dec2026.md (supersedes the S26 stick spec).
+# TWO ISO EDITIONS, one on the stick at a time:
+#   Tab-Private.iso — LUKS persistence (inner ext4 label tabpriv),
+#                     passphrase at boot. Lab ISO Tab-Private-lab.iso.
+#   Tab-Open.iso    — plain persistence (ext4 label tabopen), no password.
+#                     Lab ISO Tab-Open-lab.iso.
+# Verdict edition keys: editions.tab_open / editions.tab_private
+# (apps[].edition uses the same keys). Test order mirrors the user's Dell
+# order: Tab-Open FIRST, then Tab-Private, then Open->Private migration
+# (required proof). Smoke PASS run 50456186471 remains core harness
+# evidence (USB boot plumbing is edition-independent).
 #
 # Per-edition GRUB (base contract): 0 kiosk (edition persistence params,
 # default), 1 safe graphics, 2 fallback desktop, 3 no-persistence.
 # Selection is verified from /proc/cmdline on every boot.
 #
-# Boots (full matrix) — priority order = user's Dell test order
-# (19 Dec 08:29 WAT: Open first, then Private, migration required):
-#   OPEN (1): OA  A, NO prompt, markers, apps full, coexistence, shared
-#            OA2 A reboot, markers present
-#            OB  B, markers present, apps spot, pc-profile diff
-#            OD  A, fallback-desktop entry (Linux ready, desktop cmdline)
+# Boots (full matrix):
+#   TAB-OPEN (1): OA  A, NO prompt, markers, Tab apps full, DeX windows,
+#                 coexistence, shared exFAT
+#            OA2 A reboot, markers present (persistence reboot)
+#            OB  B, markers present, apps spot, pc-profile diff (profileB)
+#            OD  A, fallback-desktop entry
 #            + offline: marker FOUND in raw bytes (contrast: Open is open)
-#   PRIVATE (2): PA  Fleex A, unlock correct, markers, apps full
+#   TAB-PRIVATE (2): PA  A, unlock correct, markers, Tab apps full, DeX,
+#                 unlock_seconds
 #            PWRONG A, wrong passphrase x2 (never unlocks) then correct;
 #                   PA markers present = reboot survival
-#            PB  second-PC B, unlock, markers, apps spot, pc-profile diff
+#            PB  B, unlock, markers, apps spot, pc-profile diff
 #            PS  B, safe-graphics entry, unlock, Android home
 #            PNP A, no-persistence entry: no prompt, persistence locked
-#            + offline: isLuks, marker ABSENT in raw bytes, no-pass mount
-#              fails; recovery keyslot added + unlock verified
+#            + offline: isLuks + marker ABSENT in raw partition + mount
+#              without passphrase fails; recovery keyslot unlock verified
 #   MIGRATION (3, Open -> Private, REQUIRED): MO Open boot, markers +
-#            shared keep-file, backup helper in-guest -> shared; MP0
-#            Private no-persistence boot recreates mig volume as Private
-#            (s26-lab-luks-setup + recovery slot) and restores backup;
-#            MP Private unlock boot, markers present, shared file + UUID
-#            preserved (keep=yes); MP2 after shared recreated empty
-#            (keep=no): shared empty, markers survive.
+#            shared keep-file, backup in Open (helper or ssh tar) ->
+#            shared; stick rewritten with Tab-Private ISO; MP0 Private
+#            no-persistence boot recreates mig volume as Private
+#            (tab-lab-luks-setup, s26- name fallback) + recovery slot,
+#            restore backup; MP Private unlock boot, markers present,
+#            shared keep=yes preserves file+UUID; MP2 keep=no recreates
+#            shared empty, markers survive.
+#   DeX/window test (OA + PA at 1366x768): launch two Tab apps, attempt
+#            freeform/multi-window (settings + am start --windowingMode
+#            freeform + title-bar drag), screenshot each state; verdict
+#            dex_windows works/partial/unavailable from dumpsys window
+#            evidence — DeX is never faked.
 #   COEXISTENCE (once, in OA): internal NTFS hash unchanged, NTFS RO
 #            mount + write blocked, RTC UTC; FT firmware fallthrough sim.
 # Lab evidence maps to the user's Dell checklist
-# (Dell3100-Open-ISO-Live-Test-Checklist.md) via verdicts.checklist_map.
+# (Dell3100-Open-ISO-Live-Test-Checklist.md, Tab naming) via
+# verdicts.checklist_map.
 #
 # QEMU profiles: A = Fleex-class (Dell Chromebook 3100 DMI, 4 GB, 2 vCPU,
 # virtio-gpu 1366x768, MAC ..0a); B = second-PC sim (HP DMI, 8 GB, 4 vCPU
@@ -54,35 +64,12 @@
 # harness plumbing (run 50456186471 PASS retained as core evidence).
 # Smoke pass requires frame PROGRESSION past GRUB (v1 false-pass lesson).
 #
-# Failure policy: `set -uo pipefail`, deliberately NO `set -e`. Per-app
-# and per-boot failures never kill the run; evidence is always produced.
-# Exit 1 only for harness-fatal conditions (no image at all, QEMU dead).
-#
-# Base contract (LAB_MODE=1 OUTPUT=lab EDITION=private|open):
-#   - GRUB entries 0..3 as above; console=tty0 + ttyS0,115200.
-#   - LAB_MODE: sshd, lab/lab (passwordless sudo), CB3100_READY serial
-#     marker, adb forward guest 5555 -> Waydroid, s26-mount-windows-ro,
-#     s26-lab-luks-setup private|open /dev/<part>, pc-profile probe.
-#   - Persistence volumes use tailored persistence.conf (/home union,
-#     /var/lib/waydroid union, /var/lib/s26 bind, /var/lib/bluetooth
-#     bind, /etc/NetworkManager/system-connections bind) — the harness
-#     writes the same conf into its own lab volumes.
-# The harness creates its OWN lab persistence disks (Private LUKS2
-# argon2id, Open plain, ephemeral lab passphrase) so unlock/offline
-# evidence does not depend on base provisioning; migration recreation
-# prefers the in-guest s26-lab-luks-setup when present.
-#
-# Environment (set by workflow): MODE smoke|full, IMAGE_PATH (smoke),
-# IMAGE_PRIVATE, IMAGE_OPEN, PROFILE_MATRIX a-only|a-b|full,
-# BOOT_VIA usb|virtio, APP_LIST, APK_DIR, LUKS_LAB_PASSPHRASE,
-# WAYDROID_OTA_SYSTEM/VENDOR, SYSTEM_TYPE, OUT_DIR
-
-set -uo pipefail
+# Failure policy: `set -uo pipefail
 
 MODE="${MODE:-smoke}"
 IMAGE_PATH="${IMAGE_PATH:-}"
-IMAGE_PRIVATE="${IMAGE_PRIVATE:-}"
-IMAGE_OPEN="${IMAGE_OPEN:-}"
+IMAGE_PRIVATE="${IMAGE_TAB_PRIVATE:-${IMAGE_PRIVATE:-}}"
+IMAGE_OPEN="${IMAGE_TAB_OPEN:-${IMAGE_OPEN:-}}"
 PROFILE_MATRIX="${PROFILE_MATRIX:-full}"
 BOOT_VIA="${BOOT_VIA:-usb}"
 APP_LIST="${APP_LIST:-default}"
@@ -109,7 +96,7 @@ elapsed() { echo $(( $(now_s) - $1 )); }
 # --- verdicts.json via python (bash never hand-writes JSON) ----------------
 python3 - "$VERDICTS" <<'PYEOF'
 import json, sys
-json.dump({"run": {}, "editions": {"open": {}, "private": {}},
+json.dump({"run": {}, "editions": {"tab_open": {}, "tab_private": {}},
            "migration": {}, "coexistence": {}, "profiles": {}, "apps": []},
           open(sys.argv[1], "w"), indent=2)
 PYEOF
@@ -187,14 +174,15 @@ jset run profile_matrix "$PROFILE_MATRIX"; jset run boot_via "$BOOT_VIA"
 jset run waydroid_ota_system "${WAYDROID_OTA_SYSTEM:-}"
 jset run waydroid_ota_vendor "${WAYDROID_OTA_VENDOR:-}"
 jset run system_type "${SYSTEM_TYPE:-}"
-jset run editions_design "Two ISO editions, one on the stick at a time (user pivot 19 Dec 2026 08:28 WAT): S26-Private.iso (LUKS persistence label s26priv) and S26-Open.iso (plain label s26open), same S26 core, per-edition GRUB 0 kiosk / 1 safe graphics / 2 fallback desktop / 3 no-persistence. Lab sizes: persistence 6G per edition, migration 4G, shared exFAT 1G (real stick ~48G + 8G shared) — edition mechanics proven, capacity not."
+jset run editions_design "Tab re-base Route A (user 19 Dec 2026 08:35 WAT): Galaxy Tab S12 Ultra SM-X946B X946BXXS3AZL3. Two ISO editions, one on the stick at a time: Tab-Private.iso (LUKS persistence label tabpriv) and Tab-Open.iso (plain label tabopen), same Tab core, per-edition GRUB 0 kiosk / 1 safe graphics / 2 fallback desktop / 3 no-persistence. Verdict keys: editions.tab_open / editions.tab_private. Lab sizes: persistence 6G per edition, migration 4G, shared exFAT 1G (real stick ~48G + 8G shared) — edition mechanics proven, capacity not."
+jset run tab_base "SM-X946B X946BXXS3AZL3 (One UI 9 / Android 17 Tab layer on WayDroid-ATV A16-QPR2 host runtime)"
 jset run started_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 jset run tiers_note "Lab profiles simulate Tier 1/2 x86_64 UEFI PCs only. Tier 3 (ARM, 32-bit, USB-boot-locked) cannot boot and is not lab-provable. Lab timings use software rendering (llvmpipe/swiftshader) and runner CPUs — not Fleex GPU numbers. Never read a lab pass as 'works on any PC'."
-jset run luks_note "Lab LUKS volumes use a documented ephemeral lab passphrase (harness-created; default lab-test-only matches base s26-lab-luks-setup). The user's real passphrase is set by him at stick setup and never enters the lab."
-jsete private persistence_label "s26priv (LUKS2 inner ext4)"
-jsete open persistence_label "s26open (plain ext4)"
+jset run luks_note "Lab LUKS volumes use a documented ephemeral lab passphrase (harness-created; default lab-test-only matches base tab-lab-luks-setup). The user's real passphrase is set by him at stick setup and never enters the lab."
+jsete tab_private persistence_label "tabpriv (LUKS2 inner ext4)"
+jsete tab_open persistence_label "tabopen (plain ext4)"
 
-DEFAULT_APPS="com.sec.android.app.launcher,com.sec.android.gallery3d,com.sec.android.app.myfiles,com.samsung.android.app.contacts,com.samsung.android.dialer,com.sec.android.daemonapp,com.samsung.android.honeyboard,com.samsung.android.app.sketchbook,com.samsung.android.app.moments,com.samsung.android.app.soundpicker,com.samsung.android.app.smartcapture,com.samsung.android.smartmirroring,com.samsung.android.visionintelligence,com.samsung.android.video,com.sec.android.app.magnifier,com.samsung.android.themestore,com.sec.android.app.samsungapps,com.sec.android.app.camera,com.samsung.android.dynamiclock,com.samsung.android.app.clipboardedge,com.samsung.android.privacydashboard,com.sec.android.app.soundalive,com.sec.hearingadjust,com.samsung.android.bixby.agent"
+DEFAULT_APPS="com.sec.android.app.launcher,com.samsung.android.app.notes,com.sec.android.desktopmode.uiservice,com.sec.android.gallery3d,com.sec.android.app.myfiles,com.sec.android.daemonapp,com.samsung.android.calendar,com.sec.android.app.clockpackage,com.sec.android.app.popupcalculator,com.samsung.android.honeyboard,com.sec.android.app.camera,com.samsung.android.app.contacts,com.sec.android.app.samsungapps,com.samsung.android.app.soundpicker,com.samsung.android.app.smartcapture,com.samsung.android.video,com.sec.android.app.magnifier,com.samsung.android.themestore,com.samsung.android.dynamiclock,com.samsung.android.app.clipboardedge,com.samsung.android.privacydashboard,com.sec.android.app.soundalive,com.sec.hearingadjust,com.samsung.android.bixby.agent"
 [ "$APP_LIST" = "default" ] || [ -z "$APP_LIST" ] && APP_LIST="$DEFAULT_APPS"
 jset run app_list "$APP_LIST"
 
@@ -206,10 +194,10 @@ if [ "$MODE" = "smoke" ]; then
   fi
   jset run image_path "$IMAGE_PATH"
 else
-  jset run image_private "${IMAGE_PRIVATE:-missing}"
-  jset run image_open "${IMAGE_OPEN:-missing}"
+  jset run image_tab_private "${IMAGE_PRIVATE:-missing}"
+  jset run image_tab_open "${IMAGE_OPEN:-missing}"
   if { [ -z "$IMAGE_PRIVATE" ] || [ ! -f "$IMAGE_PRIVATE" ]; } && { [ -z "$IMAGE_OPEN" ] || [ ! -f "$IMAGE_OPEN" ]; }; then
-    log "FATAL: no edition image (IMAGE_PRIVATE='$IMAGE_PRIVATE' IMAGE_OPEN='$IMAGE_OPEN')"
+    log "FATAL: no edition image (IMAGE_TAB_PRIVATE='$IMAGE_PRIVATE' IMAGE_TAB_OPEN='$IMAGE_OPEN')"
     jset run harness fatal-no-image; exit 1
   fi
   [ -f "$IMAGE_PRIVATE" ] && ls -lh "$IMAGE_PRIVATE" | tee -a "$MAIN_LOG"
@@ -227,17 +215,18 @@ log "OVMF: ${OVMF_CODE:-none}"
 # ===========================================================================
 # Lab disks: per-edition persistence, migration persistence, internal, shared
 # ===========================================================================
-PERSIST_PRIVATE="$OUT_DIR/persistence-private.img"
-PERSIST_OPEN="$OUT_DIR/persistence-open.img"
+PERSIST_PRIVATE="$OUT_DIR/persistence-tab-private.img"
+PERSIST_OPEN="$OUT_DIR/persistence-tab-open.img"
 PERSIST_MIG="$OUT_DIR/persistence-migration.img"
 INTERNAL_IMG="$OUT_DIR/internal-windows.img"
 SHARED_IMG="$OUT_DIR/shared-exfat.img"
 INTERNAL_HASH_BEFORE=""
 
-write_persistence_conf_file() { # $1 path — tailored conf, same as s26-lab-luks-setup
+write_persistence_conf_file() { # $1 path — tailored conf, same as tab-lab-luks-setup
   cat > "$1" <<'EOF'
 /home union
 /var/lib/waydroid union
+/var/lib/tab bind
 /var/lib/s26 bind
 /var/lib/bluetooth bind
 /etc/NetworkManager/system-connections bind
@@ -245,7 +234,7 @@ EOF
 }
 
 make_open_persistence() { # $1 img $2 size $3 label
-  local img="$1" size="$2" label="${3:-s26open}"
+  local img="$1" size="$2" label="${3:-tabopen}"
   [ -f "$img" ] && return 0
   log "creating plain persistence disk $img (ext4, label $label, $size)"
   truncate -s "$size" "$img"
@@ -263,13 +252,13 @@ make_private_persistence() { # $1 img $2 size $3 mapper-name
   printf '%s' "$LUKS_PASS" | cryptsetup luksFormat --batch-mode --type luks2 \
     --pbkdf argon2id --iter-time 2000 --key-file - "$img" >>"$MAIN_LOG" 2>&1 || return 1
   printf '%s' "$LUKS_PASS" | sudo cryptsetup open --key-file - "$img" "$mapper" >>"$MAIN_LOG" 2>&1 || return 1
-  sudo mkfs.ext4 -q -L s26priv "/dev/mapper/$mapper" >>"$MAIN_LOG" 2>&1
+  sudo mkfs.ext4 -q -L tabpriv "/dev/mapper/$mapper" >>"$MAIN_LOG" 2>&1
   write_persistence_conf_file /tmp/persistence.conf
   sudo debugfs -w -R "write /tmp/persistence.conf persistence.conf" "/dev/mapper/$mapper" >>"$MAIN_LOG" 2>&1
   sudo cryptsetup close "$mapper" >>"$MAIN_LOG" 2>&1
   cryptsetup luksDump "$img" > "$LOGS/luks-header.txt" 2>&1 || true
   grep -iE "PBKDF|Time cost|Memory|Threads" "$LOGS/luks-header.txt" | tee -a "$MAIN_LOG" || true
-  jsete private luks_pbkdf "argon2id iter-time=2000ms (harness-created lab volume)"
+  jsete tab_private luks_pbkdf "argon2id iter-time=2000ms (harness-created lab volume)"
 }
 
 make_internal_disk() {
@@ -301,7 +290,7 @@ make_internal_disk() {
       if sudo mount -t ntfs3 "${loop}p2" /mnt/cb3100-internal 2>>"$MAIN_LOG" || sudo mount "${loop}p2" /mnt/cb3100-internal 2>>"$MAIN_LOG"; then
         echo "WINDOWS-INTERNAL-MARKER $PRIV_TOKEN" | sudo tee /mnt/cb3100-internal/windows-marker.txt >/dev/null
         sudo mkdir -p /mnt/cb3100-internal/Users/Test/Documents
-        echo "user document that S26 must never modify" | sudo tee /mnt/cb3100-internal/Users/Test/Documents/keep.txt >/dev/null
+        echo "user document that Tab must never modify" | sudo tee /mnt/cb3100-internal/Users/Test/Documents/keep.txt >/dev/null
         sudo umount /mnt/cb3100-internal
         jset coexistence internal_fs "NTFS (real, mkntfs)"
       else
@@ -320,12 +309,12 @@ make_internal_disk() {
 
 make_shared_disk() {
   [ -f "$SHARED_IMG" ] && return 0
-  log "creating exFAT shared disk (label S26SHARED)"
+  log "creating exFAT shared disk (label TABSHARED)"
   truncate -s 1G "$SHARED_IMG"
-  if mkfs.exfat -n S26SHARED "$SHARED_IMG" >>"$MAIN_LOG" 2>&1; then
+  if mkfs.exfat -n TABSHARED "$SHARED_IMG" >>"$MAIN_LOG" 2>&1; then
     jset coexistence shared_fs "exFAT (real)"
   else
-    mkfs.vfat -n S26SHARED "$SHARED_IMG" >>"$MAIN_LOG" 2>&1
+    mkfs.vfat -n TABSHARED "$SHARED_IMG" >>"$MAIN_LOG" 2>&1
     jset coexistence shared_fs "FAT fallback (exfatprogs unavailable — exFAT specifics unproven)"
   fi
 }
@@ -380,7 +369,7 @@ ssh_try() { # user pass cmd...
 ssh_guest() {
   if [ -n "$SSH_USER_USED" ]; then ssh_try "$SSH_USER_USED" "$SSH_PASS_USED" "$@"; return $?; fi
   local pair u p
-  for pair in "lab lab" "s26 live" "s26 s26"; do
+  for pair in "lab lab" "tab live" "tab tab" "s26 live" "s26 s26"; do
     u=${pair%% *}; p=${pair##* }
     if ssh_try "$u" "$p" true; then SSH_USER_USED="$u"; SSH_PASS_USED="$p"; log "ssh creds: $u (lab-only)"; ssh_try "$u" "$p" "$@"; return $?; fi
   done
@@ -602,18 +591,18 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
     echo "== session ps =="; ssh_guest 'ps aux | grep -iE "waydroid|cage|labwc|greetd|s26" | grep -v grep'
     echo "== dmi =="; ssh_guest 'cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null'
     echo "== mem =="; ssh_guest 'free -m; nproc'
-    echo "== lab helpers =="; ssh_guest 'ls -l /usr/local/bin/s26-lab-luks-setup /usr/local/bin/s26-mount-windows-ro 2>&1; command -v s26-persistence-backup s26-persistence-backup.sh 2>&1; ls /usr/share/s26/ 2>&1 | head'
+    echo "== lab helpers =="; ssh_guest 'ls -l /usr/local/bin/tab-lab-luks-setup /usr/local/bin/s26-lab-luks-setup /usr/local/bin/tab-mount-windows-ro /usr/local/bin/s26-mount-windows-ro 2>&1; command -v tab-persistence-backup s26-persistence-backup tab-persistence-backup.sh s26-persistence-backup.sh 2>&1; ls /usr/share/tab/ /usr/share/s26/ 2>&1 | head'
   } > "$LOGS/linux-$prof.txt" 2>&1 || true
   local cmdline; cmdline=$(ssh_guest cat /proc/cmdline | tr -d '\r')
   jsetp "$prof" kernel_cmdline "$cmdline"
   # Edition + GRUB entry verification from cmdline (per-edition GRUB 0..3)
-  local cmd_edition; cmd_edition=$(printf '%s' "$cmdline" | tr ' ' '\n' | grep -iE '^s26\.(edition|version)=' | head -1 | cut -d= -f2)
+  local cmd_edition; cmd_edition=$(printf '%s' "$cmdline" | tr ' ' '\n' | grep -iE '^(tab|s26)\.(edition|version)=' | head -1 | cut -d= -f2)
   jsetp "$prof" cmdline_edition "${cmd_edition:-absent}"
   case "$cmdline" in
-    *s26.session=desktop*) jsetp "$prof" grub_entry_verified "2-fallback-desktop" ;;
-    *s26.graphics=safe*) jsetp "$prof" grub_entry_verified "1-safe-graphics" ;;
-    *persistence-encryption=luks*) jsetp "$prof" grub_entry_verified "0-kiosk-private-luks" ;;
-    *persistence-label=s26open*) jsetp "$prof" grub_entry_verified "0-kiosk-open" ;;
+    *tab.session=desktop*|*s26.session=desktop*) jsetp "$prof" grub_entry_verified "2-fallback-desktop" ;;
+    *tab.graphics=safe*|*s26.graphics=safe*) jsetp "$prof" grub_entry_verified "1-safe-graphics" ;;
+    *persistence-encryption=luks*) jsetp "$prof" grub_entry_verified "0-kiosk-tab-private-luks" ;;
+    *persistence-label=tabopen*|*persistence-label=s26open*) jsetp "$prof" grub_entry_verified "0-kiosk-tab-open" ;;
     *persistence*) jsetp "$prof" grub_entry_verified "0-kiosk-persistence-other" ;;
     *) jsetp "$prof" grub_entry_verified "3-no-persistence-or-unknown" ;;
   esac
@@ -653,7 +642,7 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
   case "$rtc" in *no*|*No*) jset coexistence rtc_utc_ok "1" ;; *) [ -n "$rtc" ] && jset coexistence rtc_utc_ok "0" ;; esac
   # pc-profile
   local pcp=""
-  for cand in /home/s26/.local/share/s26/pc-profile.json '$HOME/.local/share/s26/pc-profile.json'; do
+  for cand in /home/tab/.local/share/tab/pc-profile.json /home/s26/.local/share/s26/pc-profile.json '$HOME/.local/share/tab/pc-profile.json' '$HOME/.local/share/s26/pc-profile.json'; do
     pcp=$(ssh_guest "cat $cand 2>/dev/null")
     [ -n "$pcp" ] && break
   done
@@ -663,11 +652,11 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
     local tier; tier=$(printf '%s' "$pcp" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('speed_tier') or d.get('stick_speed_tier') or d.get('rtc_mode') or '')" 2>/dev/null)
     [ -n "$tier" ] && jsetp "$prof" pc_profile_speed_or_rtc "$tier"
   else
-    jsetp "$prof" pc_profile_present "0 (s26-probe/pc-profile not in image yet — base gap)"
+    jsetp "$prof" pc_profile_present "0 (tab-probe/pc-profile not in image yet — base gap)"
   fi
   # Stick benchmark if present
   local bench=""
-  for b in /usr/local/bin/s26-stick-benchmark /usr/local/bin/s26-benchmark /usr/local/bin/s26-speed; do
+  for b in /usr/local/bin/tab-stick-benchmark /usr/local/bin/tab-benchmark /usr/local/bin/tab-speed /usr/local/bin/s26-stick-benchmark /usr/local/bin/s26-benchmark /usr/local/bin/s26-speed; do
     bench=$(ssh_guest "test -x $b && timeout 120 $b 2>&1 | head -40")
     [ -n "$bench" ] && { printf '%s' "$bench" > "$LOGS/benchmark-$prof.txt"; jsetp "$prof" benchmark_file "logs/benchmark-$prof.txt"; break; }
   done
@@ -713,6 +702,18 @@ wait_android() { # $1 profile
   } > "$LOGS/android-$prof.txt" 2>&1 || true
   jsetp "$prof" native_bridge "$(adb_shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
   jsetp "$prof" abilist "$(adb_shell getprop ro.product.cpu.abilist | tr -d '\r')"
+  local egl_renderer; egl_renderer=$(adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL ES" | head -1 | tr -d '\r')
+  [ -z "$egl_renderer" ] && egl_renderer="egl=$(adb_shell getprop ro.hardware.egl | tr -d '\r') (SurfaceFlinger GLES line absent)"
+  jsetp "$prof" renderer "$egl_renderer"
+  jsetp "$prof" android_model "$(adb_shell getprop ro.product.model | tr -d '\r')"
+  jsetp "$prof" android_sdk "$(adb_shell getprop ro.build.version.sdk | tr -d '\r')"
+  if [ -n "$CURRENT_EDITION" ]; then
+    jsete "$CURRENT_EDITION" renderer "$egl_renderer"
+    jsete "$CURRENT_EDITION" native_bridge "$(adb_shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+    jsete "$CURRENT_EDITION" abilist "$(adb_shell getprop ro.product.cpu.abilist | tr -d '\r')"
+    jsete "$CURRENT_EDITION" android_model "$(adb_shell getprop ro.product.model | tr -d '\r')"
+    jsete "$CURRENT_EDITION" android_sdk "$(adb_shell getprop ro.build.version.sdk | tr -d '\r')"
+  fi
   adb_shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
   adb_shell settings put global device_provisioned 1 >/dev/null 2>&1 || true
   adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 5
@@ -729,28 +730,29 @@ write_markers() { # $1 profile $2 token $3 offline-probe-token
   local prof="$1" token="$2" probe="${3:-}"
   ssh_guest "echo $token > ~/cb3100-marker.txt" || true
   ssh_sudo "sh -c 'echo $token > /home/s26/cb3100-marker.txt'" >/dev/null 2>&1 || true
-  [ -n "$probe" ] && ssh_sudo "sh -c 'echo $probe > /home/s26/offline-probe.txt'" >/dev/null 2>&1 || true
+  ssh_sudo "sh -c 'mkdir -p /home/tab && echo $token > /home/tab/cb3100-marker.txt'" >/dev/null 2>&1 || true
+  [ -n "$probe" ] && ssh_sudo "sh -c 'echo $probe > /home/s26/offline-probe.txt; mkdir -p /home/tab && echo $probe > /home/tab/offline-probe.txt'" >/dev/null 2>&1 || true
   ssh_sudo "sh -c 'printf \"[connection]\\nid=cb3100-dummy\\ntype=wifi\\n\" > /etc/NetworkManager/system-connections/cb3100-dummy.nmconnection && chmod 600 /etc/NetworkManager/system-connections/cb3100-dummy.nmconnection'" >/dev/null 2>&1 || true
   adb_shell "echo $token > /sdcard/cb3100-marker.txt" >/dev/null 2>&1 || true
   adb_shell "echo $token > /data/local/tmp/cb3100-marker.txt" >/dev/null 2>&1 || true
   ensure_shared_mounted
-  ssh_sudo "sh -c 'echo $token > /mnt/s26-shared/from-$CURRENT_EDITION.txt'" >/dev/null 2>&1 || ssh_guest "echo $token > /mnt/s26-shared/from-$CURRENT_EDITION.txt" || true
+  ssh_sudo "sh -c 'echo $token > /mnt/tab-shared/from-$CURRENT_EDITION.txt'" >/dev/null 2>&1 || ssh_guest "echo $token > /mnt/tab-shared/from-$CURRENT_EDITION.txt" || true
   log "[$prof] markers written (linux home, offline probe, wifi dummy, android /sdcard + /data/local/tmp, exFAT shared from-$CURRENT_EDITION.txt)"
   jsetp "$prof" markers_written "1"
 }
 
 ensure_shared_mounted() {
-  ssh_guest 'ls /mnt/s26-shared 2>/dev/null' >/dev/null 2>&1 || ssh_sudo "sh -c 'mkdir -p /mnt/s26-shared && mount -L S26SHARED /mnt/s26-shared'" >/dev/null 2>&1 || true
+  ssh_guest 'ls /mnt/tab-shared 2>/dev/null' >/dev/null 2>&1 || ssh_sudo "sh -c 'mkdir -p /mnt/tab-shared && (mount -L TABSHARED /mnt/tab-shared || mount -L S26SHARED /mnt/tab-shared)'" >/dev/null 2>&1 || true
 }
 
 check_markers() { # $1 profile $2 token $3 expect(present|absent)
   local prof="$1" token="$2" expect="$3"
   local linux_m="" android_m="" wifi_m="" shared_m=""
-  linux_m=$(ssh_guest 'cat ~/cb3100-marker.txt 2>/dev/null; cat /home/s26/cb3100-marker.txt 2>/dev/null' | head -1 | tr -d '\r')
+  linux_m=$(ssh_guest 'cat ~/cb3100-marker.txt 2>/dev/null; cat /home/tab/cb3100-marker.txt 2>/dev/null; cat /home/s26/cb3100-marker.txt 2>/dev/null' | head -1 | tr -d '\r')
   wifi_m=$(ssh_sudo "cat /etc/NetworkManager/system-connections/cb3100-dummy.nmconnection" 2>/dev/null | head -1)
   [ -n "$ADB_TARGET" ] && android_m=$(adb_shell 'cat /sdcard/cb3100-marker.txt 2>/dev/null' | tr -d '\r')
   ensure_shared_mounted
-  shared_m=$(ssh_guest "cat /mnt/s26-shared/from-$CURRENT_EDITION.txt 2>/dev/null" | tr -d '\r')
+  shared_m=$(ssh_guest "cat /mnt/tab-shared/from-$CURRENT_EDITION.txt 2>/dev/null" | tr -d '\r')
   local present=0
   [ "$linux_m" = "$token" ] && present=$((present+1))
   [ "$android_m" = "$token" ] && present=$((present+1))
@@ -771,8 +773,8 @@ coexistence_checks() { # $1 profile (run once, Open OA first): NTFS RO + write-b
   local prof="$1"
   jset coexistence edition_used "$CURRENT_EDITION"
   local helper_out="" mount_ok=0
-  if ssh_guest 'command -v s26-mount-windows-ro' | grep -q s26-mount; then
-    helper_out=$(ssh_sudo "s26-mount-windows-ro" 2>&1); jset coexistence ntfs_mount_method "s26-mount-windows-ro helper"
+  if ssh_guest 'command -v tab-mount-windows-ro || command -v s26-mount-windows-ro' | grep -q mount-windows; then
+    helper_out=$(ssh_sudo "tab-mount-windows-ro 2>/dev/null || s26-mount-windows-ro" 2>&1); jset coexistence ntfs_mount_method "tab-mount-windows-ro helper (s26- fallback)"
   else
     helper_out=$(ssh_sudo "sh -c 'mkdir -p /mnt/windows-ro && mount -o ro -L WINDOWS /mnt/windows-ro'" 2>&1)
     jset coexistence ntfs_mount_method "manual mount -o ro -L WINDOWS (helper absent in image)"
@@ -792,9 +794,9 @@ coexistence_checks() { # $1 profile (run once, Open OA first): NTFS RO + write-b
   printf '%s' "$wout" >> "$LOGS/ntfs-mount-$prof.txt"
   qemu_screendump "$prof-03-coexistence"
   ensure_shared_mounted
-  local shared_ls; shared_ls=$(ssh_guest 'mount | grep -i s26-shared; ls -la /mnt/s26-shared 2>/dev/null | head' | tr -d '\r')
+  local shared_ls; shared_ls=$(ssh_guest 'mount | grep -i tab-shared; ls -la /mnt/tab-shared 2>/dev/null | head' | tr -d '\r')
   printf '%s' "$shared_ls" > "$LOGS/shared-$prof.txt"
-  printf '%s' "$shared_ls" | grep -qi "s26-shared" && jset coexistence exfat_mounted "1" || jset coexistence exfat_mounted "0 (manual mount attempted)"
+  printf '%s' "$shared_ls" | grep -qi "tab-shared" && jset coexistence exfat_mounted "1" || jset coexistence exfat_mounted "0 (manual mount attempted)"
   log "[$prof] coexistence: ntfs_ro=$mount_ok write_blocked recorded"
 }
 
@@ -851,9 +853,23 @@ apk_for_pkg() { # $1 pkg -> path or empty
   find "$APK_DIR" -maxdepth 4 -name "$1.apk" 2>/dev/null | head -1
 }
 
+# Tab report ordering: tablet One UI Home, Samsung Notes, DeX components
+# first (when present in the placement list), then the rest in list order.
+TAB_APP_PRIORITY="com.sec.android.app.launcher com.samsung.android.app.notes com.sec.android.desktopmode.uiservice com.samsung.android.desktopmode com.sec.android.gallery3d com.sec.android.app.myfiles com.sec.android.daemonapp com.samsung.android.calendar com.sec.android.app.clockpackage com.sec.android.app.popupcalculator com.samsung.android.honeyboard"
+reorder_tab_apps() { # $1 comma list -> prioritised comma list on stdout
+  python3 - "$1" "$TAB_APP_PRIORITY" <<'PYEOF'
+import sys
+lst = [p.strip() for p in sys.argv[1].split(",") if p.strip()]
+prio = sys.argv[2].split()
+ordered = [p for p in prio if p in lst] + [p for p in lst if p not in prio]
+print(",".join(ordered))
+PYEOF
+}
+
 run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from v2
   local prof="$1" amode="$2" list="$APP_LIST"
-  [ "$amode" = "spot" ] && list="com.sec.android.app.launcher,com.sec.android.gallery3d,com.sec.android.app.myfiles"
+  list=$(reorder_tab_apps "$list")
+  [ "$amode" = "spot" ] && list="com.sec.android.app.launcher,com.samsung.android.app.notes,com.sec.android.gallery3d,com.sec.android.app.myfiles"
   local idx=10
   IFS=',' read -ra PKGS <<< "$list"
   for pkg in "${PKGS[@]}"; do
@@ -909,6 +925,85 @@ PYEOF
   done
 }
 
+
+# --- DeX / window behaviour at 1366x768 (profile A boots OA + PA) ----------
+# Launch two Tab apps, attempt freeform/multi-window, screenshot each state.
+# Verdict from dumpsys window/activity evidence only: works = both tasks in
+# freeform windowing mode (or non-fullscreen bounds side by side);
+# partial = one freeform task or split/multi-window only;
+# unavailable = everything stayed fullscreen. DeX is never faked.
+dex_launch_freeform() { # $1 pkg $2 shot-name -> echoes component or empty
+  local pkg="$1" shot="$2" comp=""
+  comp=$(adb_shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
+  if printf '%s' "$comp" | grep -q '/'; then
+    adb_shell am start --windowingMode freeform -n "$comp" >>"$MAIN_LOG" 2>&1 || adb_shell am start --windowingMode 5 -n "$comp" >>"$MAIN_LOG" 2>&1 || true
+  else
+    adb_shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >>"$MAIN_LOG" 2>&1 || true
+  fi
+  sleep 6
+  adb_screencap "$shot" || true
+  echo "$comp"
+}
+dex_window_test() { # $1 profile (A only: 1366x768)
+  local prof="$1"
+  log "[$prof/$CURRENT_EDITION] DEX window test at 1366x768"
+  {
+    echo "== wm size/density =="; adb_shell wm size; adb_shell wm density
+    echo "== freeform settings before =="
+    adb_shell settings get global enable_freeform_support
+    adb_shell settings get global enable_non_resizable_multi_window
+    adb_shell settings get global force_desktop_mode_on_external_displays
+    echo "== desktop/dex packages =="
+    adb_shell 'pm list packages | grep -iE "desktop|dex|launcher"'
+  } > "$LOGS/dex-$prof-before.txt" 2>&1 || true
+  adb_shell settings put global enable_freeform_support 1 >/dev/null 2>&1 || true
+  adb_shell settings put global enable_non_resizable_multi_window 1 >/dev/null 2>&1 || true
+  adb_shell settings put global force_desktop_mode_on_external_displays 1 >/dev/null 2>&1 || true
+  adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
+  adb_screencap "$prof-dex-00-home" || true
+  # Pick two installed Tab apps (Notes + Gallery preferred, fallbacks next)
+  local app1="" app2="" cand
+  for cand in com.samsung.android.app.notes com.sec.android.gallery3d com.sec.android.app.myfiles com.sec.android.app.clockpackage com.samsung.android.calendar com.android.settings; do
+    if adb_shell pm path "$cand" | grep -q package:; then
+      [ -z "$app1" ] && { app1="$cand"; continue; }
+      [ -z "$app2" ] && [ "$cand" != "$app1" ] && { app2="$cand"; break; }
+    fi
+  done
+  jsetp "$prof" dex_app1 "${app1:-none-installed}"; jsetp "$prof" dex_app2 "${app2:-none-installed}"
+  if [ -z "$app1" ] || [ -z "$app2" ]; then
+    jsetp "$prof" dex_windows "unavailable"
+    jsetp "$prof" dex_evidence "fewer than two candidate Tab apps installed (app1=${app1:-none} app2=${app2:-none}); logs/dex-$prof-before.txt; shots/$prof-dex-00-home.png"
+    log "[$prof] DEX unavailable: candidate apps missing"
+    return 0
+  fi
+  dex_launch_freeform "$app1" "$prof-dex-01-app1-freeform" >/dev/null
+  dex_launch_freeform "$app2" "$prof-dex-02-app2-freeform" >/dev/null
+  {
+    echo "== dumpsys activity tasks (windowing) =="
+    adb_shell dumpsys activity activities 2>/dev/null | grep -iE "Task|windowingMode|mWindowingMode|bounds|freeform" | head -80
+    echo "== dumpsys window windows (frames) =="
+    adb_shell dumpsys window windows 2>/dev/null | grep -iE "Window #|mFrame|freeform|windowing" | head -80
+  } > "$LOGS/dex-$prof-after.txt" 2>&1 || true
+  # Title-bar drag attempt on the front window (top area swipe), then re-shot
+  adb_shell input swipe 680 120 300 300 400 >/dev/null 2>&1 || true; sleep 3
+  adb_screencap "$prof-dex-03-after-drag" || true
+  adb_shell dumpsys activity activities 2>/dev/null | grep -iE "Task|windowingMode|mWindowingMode|bounds|freeform" | head -40 >> "$LOGS/dex-$prof-after.txt" 2>&1 || true
+  local ff_tasks split_evidence
+  ff_tasks=$(grep -ciE "windowingMode=5|mWindowingMode=5|windowingMode=FREEFORM|FREEFORM" "$LOGS/dex-$prof-after.txt" 2>/dev/null || true)
+  split_evidence=$(grep -ciE "split|multi.window|windowingMode=3|windowingMode=4" "$LOGS/dex-$prof-after.txt" 2>/dev/null || true)
+  local pid1 pid2
+  pid1=$(adb_shell pidof "$app1" | tr -d '\r'); pid2=$(adb_shell pidof "$app2" | tr -d '\r')
+  jsetp "$prof" dex_freeform_task_hits "${ff_tasks:-0}"; jsetp "$prof" dex_split_hits "${split_evidence:-0}"
+  jsetp "$prof" dex_app1_pid "${pid1:-none}"; jsetp "$prof" dex_app2_pid "${pid2:-none}"
+  local verdict="unavailable"
+  if [ "${ff_tasks:-0}" -ge 2 ] && [ -n "$pid1" ] && [ -n "$pid2" ]; then verdict="works"
+  elif [ "${ff_tasks:-0}" -ge 1 ] || [ "${split_evidence:-0}" -ge 1 ]; then verdict="partial"; fi
+  jsetp "$prof" dex_windows "$verdict"
+  jsetp "$prof" dex_evidence "shots/$prof-dex-00-home.png, $prof-dex-01-app1-freeform.png, $prof-dex-02-app2-freeform.png, $prof-dex-03-after-drag.png; logs/dex-$prof-before.txt + dex-$prof-after.txt (freeform hits=${ff_tasks:-0}, split hits=${split_evidence:-0}, apps $app1/$app2)"
+  log "[$prof] DEX verdict=$verdict (freeform_hits=${ff_tasks:-0} split_hits=${split_evidence:-0} pids=$pid1/$pid2)"
+  adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 2
+}
+
 # Checklist AOSP apps (user checklist: Clock/Calendar/Calculator/Reminder/
 # Voice Recorder/Weather/browser) — presence probe only; Samsung matrix
 # above carries the verdicts.
@@ -923,7 +1018,7 @@ checklist_aosp_probe() { # $1 profile
 
 # --- offline examination (host-side, guest shut down) -----------------------
 offline_private_checks() {
-  log "OFFLINE private: examining $PERSIST_PRIVATE without passphrase"
+  log "OFFLINE tab-private: examining $PERSIST_PRIVATE without passphrase"
   {
     echo "== cryptsetup isLuks =="; cryptsetup isLuks "$PERSIST_PRIVATE"; echo "rc=$?"
     echo "== luksDump (header only) =="; cryptsetup luksDump "$PERSIST_PRIVATE" 2>&1 | head -40
@@ -937,34 +1032,34 @@ offline_private_checks() {
     echo "== cryptsetup open with wrong passphrase (must fail) =="
     printf '%s' "$WRONG_PASS" | sudo cryptsetup open --key-file - "$PERSIST_PRIVATE" cb3100offline 2>&1; echo "open rc=$?"
     sudo cryptsetup close cb3100offline 2>/dev/null || true
-  } > "$LOGS/offline-private.txt" 2>&1
+  } > "$LOGS/offline-tab-private.txt" 2>&1
   local isluks=0 marker_absent=0 mount_fails=0
   cryptsetup isLuks "$PERSIST_PRIVATE" 2>/dev/null && isluks=1
   if ! grep -a -q "$PRIV_TOKEN" "$PERSIST_PRIVATE" && ! grep -a -q "$OFFLINE_PRIV_TOKEN" "$PERSIST_PRIVATE"; then marker_absent=1; fi
-  grep -q "mount rc=0" "$LOGS/offline-private.txt" || mount_fails=1
-  jsete private offline_is_luks "$isluks"
-  jsete private offline_marker_absent_raw "$marker_absent"
-  jsete private offline_mount_without_pass_fails "$mount_fails"
-  jsete private offline_unreadable "$([ "$isluks" = "1" ] && [ "$marker_absent" = "1" ] && [ "$mount_fails" = "1" ] && echo 1 || echo 0)"
-  jsete private offline_evidence "logs/offline-private.txt (isLuks + raw grep counts + mount/open failure rc)"
-  log "OFFLINE private: isLuks=$isluks marker_absent=$marker_absent mount_fails=$mount_fails"
+  grep -q "mount rc=0" "$LOGS/offline-tab-private.txt" || mount_fails=1
+  jsete tab_private offline_is_luks "$isluks"
+  jsete tab_private offline_marker_absent_raw "$marker_absent"
+  jsete tab_private offline_mount_without_pass_fails "$mount_fails"
+  jsete tab_private offline_unreadable "$([ "$isluks" = "1" ] && [ "$marker_absent" = "1" ] && [ "$mount_fails" = "1" ] && echo 1 || echo 0)"
+  jsete tab_private offline_evidence "logs/offline-tab-private.txt (isLuks + raw grep counts + mount/open failure rc)"
+  log "OFFLINE tab-private: isLuks=$isluks marker_absent=$marker_absent mount_fails=$mount_fails"
   # Recovery slot: add lab recovery keyslot, prove it unlocks (host-side).
   # Mirrors real Private setup: recovery passphrase shown once, both verified.
   local rec_pass="lab-recovery-only"
   if printf '%s' "$LUKS_PASS" | sudo cryptsetup luksAddKey --key-file - "$PERSIST_PRIVATE" <(printf '%s' "$rec_pass") >>"$MAIN_LOG" 2>&1; then
     if printf '%s' "$rec_pass" | sudo cryptsetup open --key-file - "$PERSIST_PRIVATE" cb3100rec >>"$MAIN_LOG" 2>&1; then
       sudo cryptsetup close cb3100rec >>"$MAIN_LOG" 2>&1 || true
-      jsete private recovery_slot_unlock "1 (second keyslot added + unlock verified host-side; real setup shows recovery passphrase once for offline storage)"
+      jsete tab_private recovery_slot_unlock "1 (second keyslot added + unlock verified host-side; real setup shows recovery passphrase once for offline storage)"
     else
-      jsete private recovery_slot_unlock "0-recovery-open-failed"
+      jsete tab_private recovery_slot_unlock "0-recovery-open-failed"
     fi
   else
-    jsete private recovery_slot_unlock "0-luksAddKey-failed (see log)"
+    jsete tab_private recovery_slot_unlock "0-luksAddKey-failed (see log)"
   fi
 }
 
 offline_open_checks() {
-  log "OFFLINE open: examining $PERSIST_OPEN (contrast: Open IS readable)"
+  log "OFFLINE tab-open: examining $PERSIST_OPEN (contrast: Open IS readable)"
   {
     echo "== cryptsetup isLuks (must fail) =="; cryptsetup isLuks "$PERSIST_OPEN"; echo "rc=$?"
     echo "== blkid =="; blkid "$PERSIST_OPEN" 2>&1
@@ -972,18 +1067,18 @@ offline_open_checks() {
     grep -a -c "$OPEN_TOKEN" "$PERSIST_OPEN" || echo "grep OPEN_TOKEN rc=$?"
     grep -a -c "$OFFLINE_OPEN_TOKEN" "$PERSIST_OPEN" || echo "grep OFFLINE_OPEN_TOKEN rc=$?"
     echo "== debugfs read offline-probe =="
-    debugfs -R "cat home/s26/offline-probe.txt" "$PERSIST_OPEN" 2>&1
-    debugfs -R "cat home/s26/cb3100-marker.txt" "$PERSIST_OPEN" 2>&1
+    debugfs -R "cat home/tab/offline-probe.txt" "$PERSIST_OPEN" 2>&1; debugfs -R "cat home/s26/offline-probe.txt" "$PERSIST_OPEN" 2>&1
+    debugfs -R "cat home/tab/cb3100-marker.txt" "$PERSIST_OPEN" 2>&1; debugfs -R "cat home/s26/cb3100-marker.txt" "$PERSIST_OPEN" 2>&1
     echo "== debugfs persistence.conf =="
     debugfs -R "cat persistence.conf" "$PERSIST_OPEN" 2>&1
-  } > "$LOGS/offline-open.txt" 2>&1
+  } > "$LOGS/offline-tab-open.txt" 2>&1
   local found=0 readable=0
   grep -a -q "$OPEN_TOKEN" "$PERSIST_OPEN" && grep -a -q "$OFFLINE_OPEN_TOKEN" "$PERSIST_OPEN" && found=1
-  grep -q "$OFFLINE_OPEN_TOKEN" "$LOGS/offline-open.txt" && readable=1
-  jsete open offline_marker_found_raw "$found"
-  jsete open offline_readable "$readable"
-  jsete open offline_evidence "logs/offline-open.txt (raw grep counts + debugfs reads; contrast evidence that Open is open — anyone with the stick can read it)"
-  log "OFFLINE open: marker_found=$found readable=$readable"
+  grep -q "$OFFLINE_OPEN_TOKEN" "$LOGS/offline-tab-open.txt" && readable=1
+  jsete tab_open offline_marker_found_raw "$found"
+  jsete tab_open offline_readable "$readable"
+  jsete tab_open offline_evidence "logs/offline-tab-open.txt (raw grep counts + debugfs reads; contrast evidence that Open is open — anyone with the stick can read it)"
+  log "OFFLINE tab-open: marker_found=$found readable=$readable"
 }
 
 shared_uuid() { blkid -s UUID -o value "$SHARED_IMG" 2>/dev/null | tr -d '\r'; }
@@ -1006,8 +1101,8 @@ boot_edition() {
   local ed="$1" prof="$2" hw="$3" entry="$4" persist_img="$5" unlock="$6" pass="${7:-$LUKS_PASS}"
   CURRENT_EDITION="$ed"
   case "$ed" in
-    private) CURRENT_IMAGE="$IMAGE_PRIVATE"; EXPECTED_LABEL="s26priv" ;;
-    open) CURRENT_IMAGE="$IMAGE_OPEN"; EXPECTED_LABEL="s26open" ;;
+    tab_private) CURRENT_IMAGE="$IMAGE_PRIVATE"; EXPECTED_LABEL="tabpriv" ;;
+    tab_open) CURRENT_IMAGE="$IMAGE_OPEN"; EXPECTED_LABEL="tabopen" ;;
   esac
   [ "$entry" = "$ENTRY_NOPERSIST" ] && EXPECTED_LABEL="none"
   T_READY=0; T_ANDROID=0
@@ -1037,14 +1132,15 @@ pc_profile_distinct() { # $1 profB $2 profA
 }
 
 run_open_suite() {
-  log "=== OPEN EDITION SUITE (priority 1: his Dell test order) ==="
-  make_open_persistence "$PERSIST_OPEN" 6G s26open || log "WARN open persistence creation failed"
+  log "=== TAB-OPEN EDITION SUITE (priority 1: his Dell test order) ==="
+  make_open_persistence "$PERSIST_OPEN" 6G tabopen || log "WARN open persistence creation failed"
   # OA: Fleex A, kiosk entry, NO prompt, markers, apps full, coexistence
-  if boot_edition open OA A "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
+  if boot_edition tab_open OA A "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
     if wait_android OA; then
       write_markers OA "$OPEN_TOKEN" "$OFFLINE_OPEN_TOKEN"
       coexistence_checks OA
       run_apps OA full
+      dex_window_test OA
       checklist_aosp_probe OA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap OA-90-final-home || true
       adb -s "$ADB_TARGET" logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-OA-full.txt" 2>/dev/null || true
@@ -1057,13 +1153,13 @@ run_open_suite() {
   offline_open_checks
   [ "$PROFILE_MATRIX" = "a-only" ] && return 0
   # OA2: reboot survival (user persistence test: wallpaper/note/Wi-Fi still there)
-  if boot_edition open OA2 A "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
+  if boot_edition tab_open OA2 A "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
     wait_android OA2 || true
     check_markers OA2 "$OPEN_TOKEN" present
   fi
   stop_qemu OA2
   # OB: second-PC sim
-  if boot_edition open OB B "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
+  if boot_edition tab_open OB B "$ENTRY_KIOSK" "$PERSIST_OPEN" none; then
     if wait_android OB; then check_markers OB "$OPEN_TOKEN" present; run_apps OB spot
     else check_markers OB "$OPEN_TOKEN" present; fi
     pc_profile_distinct OB OA
@@ -1071,21 +1167,22 @@ run_open_suite() {
   stop_qemu OB
   [ "$PROFILE_MATRIX" = "a-b" ] && return 0
   # OD: fallback desktop entry (Linux ready + desktop cmdline; Android not required)
-  if boot_edition open OD A "$ENTRY_DESKTOP" "$PERSIST_OPEN" none; then
-    jsetp OD desktop_note "GRUB entry 2 fallback desktop; cmdline s26.session=desktop expected (see grub_entry_verified)"
+  if boot_edition tab_open OD A "$ENTRY_DESKTOP" "$PERSIST_OPEN" none; then
+    jsetp OD desktop_note "GRUB entry 2 fallback desktop; cmdline tab.session=desktop expected (see grub_entry_verified)"
     qemu_screendump OD-04-desktop
   fi
   stop_qemu OD
 }
 
 run_private_suite() {
-  log "=== PRIVATE EDITION SUITE (priority 2) ==="
+  log "=== TAB-PRIVATE EDITION SUITE (priority 2) ==="
   make_private_persistence "$PERSIST_PRIVATE" 6G cb3100persist || log "WARN private persistence creation failed"
   # PA: Fleex A, unlock correct, markers, apps full
-  if boot_edition private PA A "$ENTRY_KIOSK" "$PERSIST_PRIVATE" correct; then
+  if boot_edition tab_private PA A "$ENTRY_KIOSK" "$PERSIST_PRIVATE" correct; then
     if wait_android PA; then
       write_markers PA "$PRIV_TOKEN" "$OFFLINE_PRIV_TOKEN"
       run_apps PA full
+      dex_window_test PA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap PA-90-final-home || true
       adb -s "$ADB_TARGET" logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-PA-full.txt" 2>/dev/null || true
     else
@@ -1097,13 +1194,13 @@ run_private_suite() {
   [ "$PROFILE_MATRIX" = "a-only" ] && { offline_private_checks; return 0; }
   # PWRONG: wrong passphrase x2 -> never unlocks; then correct -> PA markers
   # present (this boot doubles as reboot-survival proof)
-  if boot_edition private PWRONG A "$ENTRY_KIOSK" "$PERSIST_PRIVATE" wrong2; then
+  if boot_edition tab_private PWRONG A "$ENTRY_KIOSK" "$PERSIST_PRIVATE" wrong2; then
     wait_android PWRONG || true
     check_markers PWRONG "$PRIV_TOKEN" present
   fi
   stop_qemu PWRONG
   # PB: second-PC sim
-  if boot_edition private PB B "$ENTRY_KIOSK" "$PERSIST_PRIVATE" correct; then
+  if boot_edition tab_private PB B "$ENTRY_KIOSK" "$PERSIST_PRIVATE" correct; then
     if wait_android PB; then check_markers PB "$PRIV_TOKEN" present; run_apps PB spot
     else check_markers PB "$PRIV_TOKEN" present; fi
     pc_profile_distinct PB PA
@@ -1111,18 +1208,18 @@ run_private_suite() {
   stop_qemu PB
   [ "$PROFILE_MATRIX" = "a-b" ] && { offline_private_checks; return 0; }
   # PS: safe-graphics entry on B hardware reaches Android home
-  if boot_edition private PS B "$ENTRY_SAFE" "$PERSIST_PRIVATE" correct; then
+  if boot_edition tab_private PS B "$ENTRY_SAFE" "$PERSIST_PRIVATE" correct; then
     wait_android PS || true
     jsetp PS safe_graphics_note "GRUB entry 1 (nomodeset + SwiftShader path); renderer in logs/android-PS.txt"
   fi
   stop_qemu PS
   # PNP: no-persistence entry boots WITHOUT unlock prompt; volume stays locked
-  if boot_edition private PNP A "$ENTRY_NOPERSIST" "$PERSIST_PRIVATE" none; then
+  if boot_edition tab_private PNP A "$ENTRY_NOPERSIST" "$PERSIST_PRIVATE" none; then
     wait_android PNP || true
     check_markers PNP "$PRIV_TOKEN" absent
     local pm; pm=$(vget "d['profiles'].get('PNP',{}).get('persistence_mounted','?')")
     local np_prompt; np_prompt=$(vget "d['profiles'].get('PNP',{}).get('luks_prompt_seen','?')")
-    if [ "$np_prompt" = "0" ] && [ "$pm" = "0" ]; then jsete private nopersist_no_unlock "1"; else jsete private nopersist_no_unlock "0 prompted=$np_prompt persistence_mounted=$pm"; fi
+    if [ "$np_prompt" = "0" ] && [ "$pm" = "0" ]; then jsete tab_private nopersist_no_unlock "1"; else jsete tab_private nopersist_no_unlock "0 prompted=$np_prompt persistence_mounted=$pm"; fi
   fi
   stop_qemu PNP
   offline_private_checks
@@ -1130,54 +1227,56 @@ run_private_suite() {
 
 # --- Migration: Open -> Private (his exact path, REQUIRED proof) ------------
 run_migration() {
-  log "=== MIGRATION Open -> Private (priority 3, required proof) ==="
+  log "=== MIGRATION Tab-Open -> Tab-Private (priority 3, required proof) ==="
   rm -f "$PERSIST_MIG"
-  make_open_persistence "$PERSIST_MIG" 4G s26open || { jset migration harness "mig-open-create-failed"; return 1; }
+  make_open_persistence "$PERSIST_MIG" 4G tabopen || { jset migration harness "mig-open-create-failed"; return 1; }
   # MO: boot Open on migration stick, markers + shared keep-file, backup
-  if ! boot_edition open MO A "$ENTRY_KIOSK" "$PERSIST_MIG" none; then
+  if ! boot_edition tab_open MO A "$ENTRY_KIOSK" "$PERSIST_MIG" none; then
     jset migration mo_boot "0"; stop_qemu MO; return 1
   fi
   wait_android MO || true
   write_markers MO "$MIG_TOKEN" ""
   ensure_shared_mounted
-  ssh_sudo "sh -c 'echo $MIG_TOKEN > /mnt/s26-shared/shared-keep.txt'" >/dev/null 2>&1 || ssh_guest "echo $MIG_TOKEN > /mnt/s26-shared/shared-keep.txt" || true
+  ssh_sudo "sh -c 'echo $MIG_TOKEN > /mnt/tab-shared/shared-keep.txt'" >/dev/null 2>&1 || ssh_guest "echo $MIG_TOKEN > /mnt/tab-shared/shared-keep.txt" || true
   # Backup helper in-guest -> shared/mig-backup (real helper preferred)
   local helper=""
-  helper=$(ssh_guest 'command -v s26-persistence-backup || command -v s26-persistence-backup.sh || ls /usr/local/bin/s26-persistence-backup* /usr/share/s26/s26-persistence-backup* 2>/dev/null | head -1' | tr -d '\r' | head -1)
+  helper=$(ssh_guest 'command -v tab-persistence-backup || command -v s26-persistence-backup || command -v tab-persistence-backup.sh || command -v s26-persistence-backup.sh || ls /usr/local/bin/tab-persistence-backup* /usr/local/bin/s26-persistence-backup* /usr/share/tab/tab-persistence-backup* /usr/share/s26/s26-persistence-backup* 2>/dev/null | head -1' | tr -d '\r' | head -1)
   if [ -n "$helper" ]; then
     jset migration backup_helper_present "1 ($helper)"
-    local bout; bout=$(ssh_sudo "$helper backup /mnt/s26-shared/mig-backup" 2>&1)
+    local bout; bout=$(ssh_sudo "$helper backup /mnt/tab-shared/mig-backup" 2>&1)
     printf '%s' "$bout" > "$LOGS/migration-backup.txt"
-    if ssh_guest 'ls /mnt/s26-shared/mig-backup/s26-persistence-*.tar 2>/dev/null' | grep -q tar; then
-      jset migration backup_method "s26-persistence-backup helper (in-guest)"
+    if ssh_guest 'ls /mnt/tab-shared/mig-backup/*persistence-*.tar 2>/dev/null' | grep -q tar; then
+      jset migration backup_method "tab-persistence-backup helper (in-guest; s26- name fallback)"
     else
       jset migration backup_method "helper present but produced no tar; lab tar fallback"
     fi
   else
     jset migration backup_helper_present "0 (helper not in guest image — base gap; lab tar used)"
-    jset migration backup_method "lab tar of /live/persistence (helper absent)"
+    jset migration backup_method "ssh lab tar of /live/persistence (helper absent)"
   fi
-  if ! ssh_guest 'ls /mnt/s26-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar; then
-    ssh_sudo "sh -c 'mkdir -p /mnt/s26-shared/mig-backup && tar -C /live/persistence/s26open -cf /mnt/s26-shared/mig-backup/lab-mig-backup.tar . 2>/dev/null || tar -C /live/persistence -cf /mnt/s26-shared/mig-backup/lab-mig-backup.tar .'" >>"$MAIN_LOG" 2>&1 || true
-    ssh_guest 'ls -lh /mnt/s26-shared/mig-backup/ 2>/dev/null' | tee -a "$MAIN_LOG"
+  if ! ssh_guest 'ls /mnt/tab-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar; then
+    ssh_sudo "sh -c 'mkdir -p /mnt/tab-shared/mig-backup && tar -C /live/persistence/tabopen -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar . 2>/dev/null || tar -C /live/persistence/s26open -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar . 2>/dev/null || tar -C /live/persistence -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar .'" >>"$MAIN_LOG" 2>&1 || true
+    ssh_guest 'ls -lh /mnt/tab-shared/mig-backup/ 2>/dev/null' | tee -a "$MAIN_LOG"
   fi
-  ssh_guest 'ls /mnt/s26-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar && jset migration backup_ok "1" || jset migration backup_ok "0"
+  ssh_guest 'ls /mnt/tab-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar && jset migration backup_ok "1" || jset migration backup_ok "0"
   stop_qemu MO
   local uuid_before keep_hash_before
   uuid_before=$(shared_uuid); keep_hash_before=$(shared_file_hash shared-keep.txt)
   jset migration shared_uuid_before "$uuid_before"
   jset migration shared_keep_hash_before "$keep_hash_before"
-  # MP0: Private no-persistence boot; recreate mig volume as Private + restore.
+  # MP0: stick REWRITTEN with the Tab-Private ISO (MP0 boots IMAGE_TAB_PRIVATE);
+  # Private no-persistence boot; recreate mig volume as Private + restore.
   # keep-shared=yes simulated: shared disk untouched across the rewrite.
+  jset migration stick_rewritten_with "Tab-Private-lab.iso (MP0/MP/MP2 boot the Tab-Private image; MO booted Tab-Open)"
   local mig_pass="$LUKS_PASS" recreate_method="host-side"
-  if boot_edition private MP0 A "$ENTRY_NOPERSIST" "$PERSIST_MIG" none; then
-    local migdev; migdev=$(ssh_sudo "blkid -t LABEL=s26open -o device" 2>/dev/null | tr -d '\r' | head -1)
+  if boot_edition tab_private MP0 A "$ENTRY_NOPERSIST" "$PERSIST_MIG" none; then
+    local migdev; migdev=$(ssh_sudo "blkid -t LABEL=tabopen -o device || blkid -t LABEL=s26open -o device" 2>/dev/null | tr -d '\r' | head -1)
     jset migration mig_device_in_guest "${migdev:-not-found}"
-    if [ -n "$migdev" ] && ssh_guest 'command -v s26-lab-luks-setup' | grep -q s26-lab; then
-      local sout; sout=$(ssh_sudo "s26-lab-luks-setup private $migdev" 2>&1)
+    if [ -n "$migdev" ] && ssh_guest 'command -v tab-lab-luks-setup || command -v s26-lab-luks-setup' | grep -q lab-luks; then
+      local sout; sout=$(ssh_sudo "tab-lab-luks-setup private $migdev 2>/dev/null || s26-lab-luks-setup private $migdev" 2>&1)
       printf '%s' "$sout" > "$LOGS/migration-luks-setup.txt"
       if printf '%s' "$sout" | grep -qi "ready"; then
-        recreate_method="s26-lab-luks-setup private (in-guest)"; mig_pass="lab-test-only"
+        recreate_method="tab-lab-luks-setup private (in-guest; s26- fallback)"; mig_pass="lab-test-only"
         # Recovery slot (real setup shows recovery passphrase once, verifies both)
         local rout; rout=$(ssh_sudo "sh -c 'printf %s $mig_pass > /tmp/mig-pass.key; printf %s lab-recovery-only > /tmp/mig-rec.key; cryptsetup luksAddKey --key-file /tmp/mig-pass.key $migdev /tmp/mig-rec.key 2>&1; cryptsetup open --key-file /tmp/mig-rec.key $migdev cb3100migrec 2>&1 && cryptsetup close cb3100migrec && echo RECOVERY_OK; rm -f /tmp/mig-pass.key /tmp/mig-rec.key'" 2>&1)
         printf '%s' "$rout" >> "$LOGS/migration-luks-setup.txt"
@@ -1185,13 +1284,13 @@ run_migration() {
       fi
     fi
     if [ "$recreate_method" = "host-side" ]; then
-      jset migration recreate_note "s26-lab-luks-setup unavailable/failed in guest; host-side recreation after MP0 shutdown"
+      jset migration recreate_note "tab-lab-luks-setup unavailable/failed in guest; host-side recreation after MP0 shutdown"
     else
       # Restore in-guest: try real helper first (record cross-edition behaviour),
       # then lab tar restore onto the unlocked Private volume.
       ensure_shared_mounted
       if [ -n "$helper" ]; then
-        local rout2; rout2=$(ssh_sudo "$helper restore /mnt/s26-shared/mig-backup $migdev" 2>&1)
+        local rout2; rout2=$(ssh_sudo "$helper restore /mnt/tab-shared/mig-backup $migdev" 2>&1)
         printf '%s' "$rout2" > "$LOGS/migration-restore-helper.txt"
         if printf '%s' "$rout2" | grep -qi "refusing\|not tagged\|per-version"; then
           jset migration helper_cross_edition "refused (per-version backup tag; Open backup -> Private volume refused by helper design — lab tar carries the migration proof; base helper cross-edition policy needs coordinator decision)"
@@ -1201,7 +1300,7 @@ run_migration() {
           jset migration helper_cross_edition "inconclusive (see logs/migration-restore-helper.txt)"
         fi
       fi
-      local tout; tout=$(ssh_sudo "sh -c 'printf %s $mig_pass | cryptsetup open --key-file - $migdev cb3100mig && mkdir -p /mnt/mig-restore && mount /dev/mapper/cb3100mig /mnt/mig-restore && tar -C /mnt/mig-restore -xf /mnt/s26-shared/mig-backup/*.tar && sync && umount /mnt/mig-restore && cryptsetup close cb3100mig && echo RESTORE_OK'" 2>&1)
+      local tout; tout=$(ssh_sudo "sh -c 'printf %s $mig_pass | cryptsetup open --key-file - $migdev cb3100mig && mkdir -p /mnt/mig-restore && mount /dev/mapper/cb3100mig /mnt/mig-restore && tar -C /mnt/mig-restore -xf /mnt/tab-shared/mig-backup/*.tar && sync && umount /mnt/mig-restore && cryptsetup close cb3100mig && echo RESTORE_OK'" 2>&1)
       printf '%s' "$tout" > "$LOGS/migration-restore.txt"
       printf '%s' "$tout" | grep -q RESTORE_OK && jset migration restore_method "lab tar onto unlocked Private volume (in-guest)" || jset migration restore_method "lab tar FAILED (see logs/migration-restore.txt)"
     fi
@@ -1223,14 +1322,14 @@ run_migration() {
   jset migration recreate_method "$recreate_method"
   jset migration mig_passphrase_used "$([ "$mig_pass" = "lab-test-only" ] && echo lab-test-only || echo workflow-input)"
   # MP: Private unlock boot — markers present, shared keep-file preserved
-  if boot_edition private MP A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
+  if boot_edition tab_private MP A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
     wait_android MP || true
     check_markers MP "$MIG_TOKEN" present
     local mp_ok; mp_ok=$(vget "d['profiles'].get('MP',{}).get('markers_ok','0')")
     jset migration markers_present_after "$mp_ok"
     jset migration private_unlock_after "$(vget "d['profiles'].get('MP',{}).get('luks_unlock_ok','0')")"
     ensure_shared_mounted
-    local keep_content; keep_content=$(ssh_guest 'cat /mnt/s26-shared/shared-keep.txt 2>/dev/null' | tr -d '\r')
+    local keep_content; keep_content=$(ssh_guest 'cat /mnt/tab-shared/shared-keep.txt 2>/dev/null' | tr -d '\r')
     [ "$keep_content" = "$MIG_TOKEN" ] && jset migration shared_keep_yes "1 (shared-keep.txt intact after rewrite)" || jset migration shared_keep_yes "0"
   fi
   stop_qemu MP
@@ -1247,11 +1346,11 @@ run_migration() {
   log "MIGRATION keep=no: recreating shared empty (setup keep-shared=no simulation)"
   rm -f "$SHARED_IMG"; make_shared_disk
   jset migration shared_recreated_uuid "$(shared_uuid)"
-  if boot_edition private MP2 A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
+  if boot_edition tab_private MP2 A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
     wait_android MP2 || true
     check_markers MP2 "$MIG_TOKEN" present
     ensure_shared_mounted
-    local keep2; keep2=$(ssh_guest 'cat /mnt/s26-shared/shared-keep.txt 2>/dev/null; ls /mnt/s26-shared 2>/dev/null' | tr -d '\r')
+    local keep2; keep2=$(ssh_guest 'cat /mnt/tab-shared/shared-keep.txt 2>/dev/null; ls /mnt/tab-shared 2>/dev/null' | tr -d '\r')
     if printf '%s' "$keep2" | grep -q "$MIG_TOKEN"; then jset migration shared_keep_no "0-keep-file-survived-recreate"
     else jset migration shared_keep_no "1 (shared recreated empty; keep file gone by choice)"; fi
     jset migration markers_after_keep_no "$(vget "d['profiles'].get('MP2',{}).get('markers_ok','0')")"
@@ -1260,7 +1359,7 @@ run_migration() {
 }
 
 run_fallthrough() {
-  CURRENT_EDITION="open"
+  CURRENT_EDITION="tab_open"
   T_READY=0
   if start_qemu FT 4096 2 host virtio-gpu-pci 1366 768 52:54:00:cb:31:0a "Dell Inc." "Chromebook 3100" "$IMAGE_OPEN" "" 1 0; then
     sleep 25; qemu_screendump FT-00-fallthrough
@@ -1305,8 +1404,8 @@ run_full() {
   make_internal_disk
   make_shared_disk
   # Priority order: Open (1) -> Private (2) -> Migration (3)
-  if [ -f "$IMAGE_OPEN" ]; then run_open_suite; else jsete open image "missing — suite skipped"; fi
-  if [ -f "$IMAGE_PRIVATE" ]; then run_private_suite; else jsete private image "missing — suite skipped"; fi
+  if [ -f "$IMAGE_OPEN" ]; then run_open_suite; else jsete tab_open image "missing — suite skipped"; fi
+  if [ -f "$IMAGE_PRIVATE" ]; then run_private_suite; else jsete tab_private image "missing — suite skipped"; fi
   if [ "$PROFILE_MATRIX" = "full" ] && [ -f "$IMAGE_OPEN" ] && [ -f "$IMAGE_PRIVATE" ]; then
     run_migration
     run_fallthrough
@@ -1327,28 +1426,30 @@ p = sys.argv[1]; d = json.load(open(p))
 P = d.get("profiles", {}); E = d.get("editions", {}); M = d.get("migration", {}); C = d.get("coexistence", {})
 def g(prof, key, default=""):
     return P.get(prof, {}).get(key, default)
-# Per-edition app counts (edition first: open, then private)
+# Per-edition app counts (edition first: tab_open, then tab_private)
 counts = {}
 for a in d.get("apps", []):
     k = f"{a.get('edition','?')}:{a['profile']}:{a['verdict']}"
     counts[k] = counts.get(k, 0) + 1
 d["run"]["verdict_counts"] = counts
-for ed in ("open", "private"):
+for ed in ("tab_open", "tab_private"):
     ed_counts = collections.Counter(a["verdict"] for a in d.get("apps", []) if a.get("edition") == ed)
     E.setdefault(ed, {})["app_verdict_counts"] = dict(ed_counts)
     E[ed]["apps_total"] = sum(ed_counts.values())
     E[ed]["apps_runs"] = ed_counts.get("runs", 0)
-# OPEN rollup (priority 1)
-o = E.setdefault("open", {})
+# TAB-OPEN rollup (priority 1)
+o = E.setdefault("tab_open", {})
 o["boots_to_home_no_prompt"] = "1" if g("OA", "luks_prompt_seen") == "0" and g("OA", "boot_ok") == "1" else f"0 prompt={g('OA','luks_prompt_seen')} boot_ok={g('OA','boot_ok')}"
 o["waydroid_home"] = g("OA", "waydroid_ok")
 o["persistence_reboot"] = g("OA2", "markers_ok")
 o["persistence_profile_b"] = g("OB", "markers_ok")
 o["shared_exchange"] = g("OA", "shared_exchange_ok")
 o["fallback_desktop_entry"] = g("OD", "grub_entry_verified")
+o["dex_windows"] = g("OA", "dex_windows")
+o["dex_evidence"] = g("OA", "dex_evidence")
 o.setdefault("offline_marker_found_raw", "unproven-not-run")
-# PRIVATE rollup (priority 2)
-pr = E.setdefault("private", {})
+# TAB-PRIVATE rollup (priority 2)
+pr = E.setdefault("tab_private", {})
 pr["unlock_correct_ok"] = g("PA", "luks_unlock_ok")
 pr["unlock_seconds"] = g("PA", "unlock_seconds")
 pr["unlock_seconds_note"] = "Fleex-class profile PA (4GB, 2 vCPU), correct-pass submit -> persistence mounted; argon2id iter-time 2000ms. Runner CPU != Fleex CPU; KDF seconds will differ on the Dell."
@@ -1357,34 +1458,37 @@ pr["wrong_pass_x2_never_unlocks"] = "1" if wlocked == "1" and g("PWRONG", "luks_
 pr["persistence_reboot"] = wmarkers
 pr["persistence_profile_b"] = g("PB", "markers_ok")
 pr["safe_graphics_home"] = g("PS", "waydroid_ok")
+pr["dex_windows"] = g("PA", "dex_windows")
+pr["dex_evidence"] = g("PA", "dex_evidence")
 pr["shared_exchange"] = g("PA", "shared_exchange_ok")
 pr.setdefault("offline_unreadable", "unproven-not-run")
 pr.setdefault("nopersist_no_unlock", "unproven-not-run")
 # Label selection per edition (cmdline label == mounted label every boot)
-for ed, profs in (("open", ["OA", "OA2", "OB", "OD", "MO"]), ("private", ["PA", "PWRONG", "PB", "PS", "MP", "MP2"])):
+for ed, profs in (("tab_open", ["OA", "OA2", "OB", "OD", "MO"]), ("tab_private", ["PA", "PWRONG", "PB", "PS", "MP", "MP2"])):
     boots = {k: g(k, "label_selection_ok") for k in profs if g(k, "label_selection_ok") not in ("", "na")}
     E[ed]["label_selection_per_boot"] = boots
     E[ed]["label_selection_reliable"] = "1" if boots and all(v == "1" for v in boots.values()) else ("0 see logs/label-evidence-*.txt" if boots else "unproven-no-boots")
     E[ed]["label_evidence"] = "logs/label-evidence-<profile>.txt per boot (cmdline persistence-label + mounted device + blkid label)"
 # Migration rollup
-M["path"] = "Open backup -> write Private -> Private setup (recovery slot) -> restore -> data present (user's exact switch path)"
+M["path"] = "Tab-Open backup -> rewrite stick with Tab-Private.iso -> Private setup (recovery slot) -> restore -> data present (user's exact switch path)"
 M["migration_ok"] = "1" if (M.get("backup_ok") == "1" and M.get("markers_present_after") == "1" and M.get("private_unlock_after") == "1") else "0"
 # Checklist map: Dell3100-Open-ISO-Live-Test-Checklist.md items -> lab evidence
 d["checklist_map"] = {
   "boot_esc_usb_a": {"lab": "USB-storage (xHCI) boot + GRUB sendkey selection proven in QEMU/OVMF sim (shots/*-00-grub.png, boot_device per profile)", "decided_by": "user Dell (ESC menu + MrChromebox NVRAM + real USB-A port)"},
-  "open_no_password_prompt_home": {"lab": f"OA luks_prompt_seen={g('OA','luks_prompt_seen')} waydroid_ok={g('OA','waydroid_ok')} (shots/OA-02-waydroid-home.png)", "decided_by": "lab for prompt/home mechanics; user Dell for real boot feel + first-boot time"},
+  "tab_open_no_password_prompt_home": {"lab": f"OA luks_prompt_seen={g('OA','luks_prompt_seen')} waydroid_ok={g('OA','waydroid_ok')} (shots/OA-02-waydroid-home.png)", "decided_by": "lab for prompt/home mechanics; user Dell for real boot feel + first-boot time"},
   "hardware_display_wifi_bt_audio_keys_touchpad_webcam_battery_sleep_usbc": {"lab": "NOT lab-provable (QEMU sim: DMI/display res/renderer recorded per profile only)", "decided_by": "user Dell checklist"},
-  "apps_checklist": {"lab": "per-edition app matrix (apps[] with edition; counts in editions.*.app_verdict_counts) + OA checklist_aosp_apps probe; install methods recorded (extra-app install path)", "decided_by": "lab for crash/run classification; user Dell for smoothness verdict"},
+  "apps_checklist": {"lab": "per-edition Tab app matrix (apps[] with edition tab_open/tab_private; counts in editions.*.app_verdict_counts; tablet One UI Home, Samsung Notes, DeX components first) + OA checklist_aosp_apps probe; install methods recorded (extra-app install path)", "decided_by": "lab for crash/run classification; user Dell for smoothness verdict"},
+  "dex_windows_1366x768": {"lab": f"OA dex_windows={g('OA','dex_windows')} PA dex_windows={g('PA','dex_windows')} (shots/OA-dex-*.png, shots/PA-dex-*.png; dumpsys window evidence in logs/dex-*.txt) — works/partial/unavailable, never faked", "decided_by": "lab for window-mode mechanics at 1366x768; user Dell for real DeX feel"},
   "persistence_wallpaper_note_wifi": {"lab": f"markers = home file + dummy Wi-Fi + Android files; OA2 reboot markers_ok={g('OA2','markers_ok')}, OB profile-B markers_ok={g('OB','markers_ok')}", "decided_by": "lab mechanics; user Dell repeats with real wallpaper/note/Wi-Fi"},
-  "windows_intact_clock": {"lab": f"internal_hash_unchanged={C.get('internal_hash_unchanged')} ntfs_ro={C.get('ntfs_ro_mount_ok')} write_blocked={C.get('ntfs_write_blocked')} rtc_utc={C.get('rtc_utc_ok')} (S26 side only)", "decided_by": "user Dell (Windows boots, clock correct)"},
-  "switch_to_private": {"lab": f"migration_ok={M.get('migration_ok')} backup={M.get('backup_method')} restore={M.get('restore_method')} recovery_slot={M.get('recovery_slot')} keep_yes={M.get('shared_keep_yes')} keep_no={M.get('shared_keep_no')}; wrong/correct passphrase: PWRONG/PA", "decided_by": "lab for data path; user sets real passphrase + stores recovery offline"},
+  "windows_intact_clock": {"lab": f"internal_hash_unchanged={C.get('internal_hash_unchanged')} ntfs_ro={C.get('ntfs_ro_mount_ok')} write_blocked={C.get('ntfs_write_blocked')} rtc_utc={C.get('rtc_utc_ok')} (Tab side only)", "decided_by": "user Dell (Windows boots, clock correct)"},
+  "switch_to_tab_private": {"lab": f"migration_ok={M.get('migration_ok')} backup={M.get('backup_method')} restore={M.get('restore_method')} recovery_slot={M.get('recovery_slot')} keep_yes={M.get('shared_keep_yes')} keep_no={M.get('shared_keep_no')}; wrong/correct passphrase: PWRONG/PA", "decided_by": "lab for data path; user sets real passphrase + stores recovery offline"},
   "usb_speed_tier": {"lab": "benchmark binary output recorded if present in image (profiles.*.benchmark); QEMU storage is not USB flash", "decided_by": "user USB-SPEED-CHECK.ps1 on his 64GB stick"},
 }
 d["run"]["finished_utc"] = __import__("datetime").datetime.utcnow().isoformat() + "Z"
 if d["run"].get("harness") in (None, ""):
     d["run"]["harness"] = "complete"
-# Open-first key order in editions (user test order)
-d["editions"] = {"open": E.get("open", {}), "private": E.get("private", {})}
+# Tab-Open-first key order in editions (user test order)
+d["editions"] = {"tab_open": E.get("tab_open", {}), "tab_private": E.get("tab_private", {})}
 json.dump(d, open(p, "w"), indent=2)
 print(json.dumps(d, indent=2))
 PYEOF
