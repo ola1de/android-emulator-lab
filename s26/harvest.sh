@@ -12,7 +12,8 @@ echo "== download firmware =="
 # Tab EUX firmware ships no USERDATA component (bl/ap/cp/csc/home_csc only);
 # core apps then come from AP preload discovery below. Non-fatal.
 "$SAM" download --model SM-X946B --region EUX --select userdata --out-dir fw/userdata 2>&1 | tail -2 || echo "no USERDATA component (expected on Tab EUX)"
-ls -lh fw/ap fw/userdata 2>/dev/null || true
+"$SAM" download --model SM-X946B --region EUX --select csc --out-dir fw/csc 2>&1 | tail -2 || echo "no CSC component"
+ls -lh fw/ap fw/userdata fw/csc 2>/dev/null || true
 
 echo "== extract AP super =="
 mkdir -p fw/apx fw/lp
@@ -168,7 +169,7 @@ AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 WANT="com.sec.android.app.clockpackage com.samsung.android.calendar com.sec.android.app.popupcalculator com.samsung.android.app.notes com.sec.android.app.sbrowser com.sec.android.app.voicenote com.samsung.android.app.reminder com.samsung.android.app.tips com.samsung.android.oneconnect com.sec.android.app.samsungapps com.samsung.android.game.gametools com.samsung.android.themestore com.google.android.callcore com.samsung.android.app.paynow com.samsung.android.service.stplatform"
 echo "-- package scan for core apps --"
 find fw/tree -name "*.apk" | while IFS= read -r F; do
-  PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1)
+  PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
   case " $WANT " in *" $PKG "*) ;; *) continue;; esac
   if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
     mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
@@ -179,6 +180,31 @@ done
 sort -u assets/core-packages.txt -o assets/core-packages.txt
 for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "ap-core MISSING $p"; done
 cat assets/core-packages.txt
+# CSC preload scan: Samsung core apps may ship in the CSC image preloads.
+if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
+  echo "-- CSC preload scan --"
+  mkdir -p fw/cscx fw/csctree
+  tar -xf fw/csc/CSC_*.tar.md5 -C fw/cscx 2>/dev/null || true
+  ls fw/cscx
+  for img in fw/cscx/*.img.lz4; do
+    [ -f "$img" ] || continue
+    lz4 -dc "$img" > fw/csc.img 2>/dev/null || continue
+    fsck.erofs --extract=fw/csctree fw/csc.img >/dev/null 2>&1 || { mkdir -p fw/cscmnt; sudo mount -o loop,ro fw/csc.img fw/cscmnt 2>/dev/null && cp -r fw/cscmnt/. fw/csctree/ 2>/dev/null; sudo umount fw/cscmnt 2>/dev/null || true; }
+    rm -f fw/csc.img
+  done
+  find fw/csctree -name "*.apk" | while IFS= read -r F; do
+    PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
+    case " $WANT " in *" $PKG "*) ;; *) continue;; esac
+    if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+      mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+      echo "$PKG" >> assets/core-packages.txt
+      echo "csc-core: $PKG <- $F"
+    fi
+  done
+  sort -u assets/core-packages.txt -o assets/core-packages.txt
+  for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "core STILL MISSING $p"; done
+  cat assets/core-packages.txt
+fi
 
 echo "== fonts =="
 cp $SYS/fonts/Samsung*.ttf assets/fonts/ 2>/dev/null || true
@@ -199,17 +225,20 @@ for j in semcontextservice.jar semextendedformat.jar semmediatranscoder.jar semw
 done
 cp $SYS/etc/permissions/com.samsung*.xml $SYS/etc/permissions/privapp-permissions-com.samsung*.xml $SYS/etc/permissions/com.sec*.xml assets/permissions/ 2>/dev/null || true
 cp $SYS/etc/floating_feature.xml assets/floating_feature.xml
-BP=$(grep -rl "^ro.product.product.model=SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
-[ -z "$BP" ] && BP=$(grep -rl "^ro.product.model=SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
-[ -z "$BP" ] && BP=$(grep -rl "SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
-[ -z "$BP" ] && BP=$SYS/build.prop
-echo "identity build.prop: $BP"
-grep -E "^(ro\.build\.fingerprint|ro\.product\.model|ro\.product\.device|ro\.product\.name|ro\.product\.product\.model|ro\.product\.product\.device|ro\.product\.product\.name|ro\.product\.system\.model|ro\.product\.system\.device|ro\.product\.system\.name|ro\.product\.vendor\.model|ro\.product\.vendor\.device|ro\.product\.vendor\.name|ro\.build\.id|ro\.build\.version\.incremental)=" "$BP" > assets/identity.txt 2>/dev/null || true
-# normalize partition-prefixed keys to ro.product.* for the build script
-sed -i -E 's/^ro\.product\.(product|system|vendor)\./ro.product./' assets/identity.txt
+echo "-- build.prop model lines --"
+grep -rh "model=" fw/tree --include=build.prop 2>/dev/null | sort -u | head -20 || true
+: > assets/identity.txt
+# fingerprint + build id from system build.prop
+grep -hE "^(ro\.build\.fingerprint|ro\.build\.id|ro\.build\.version\.incremental)=" $SYS/build.prop >> assets/identity.txt 2>/dev/null || true
+# model/device/name: prefer product partition keys, then any partition
+for key in model device name; do
+  V=$(grep -rh "^ro.product.product.$key=" fw/tree --include=build.prop 2>/dev/null | head -1 | cut -d= -f2) || true
+  [ -z "$V" ] && V=$(grep -rh "^ro.product.$key=" fw/tree --include=build.prop 2>/dev/null | head -1 | cut -d= -f2) || true
+  [ -z "$V" ] && V=$(grep -rh "^ro.product.system.$key=" fw/tree --include=build.prop 2>/dev/null | head -1 | cut -d= -f2) || true
+  [ -n "$V" ] && echo "ro.product.$key=$V" >> assets/identity.txt
+done
 sort -u assets/identity.txt -o assets/identity.txt
 cat assets/identity.txt
-echo "-- build.prop candidates --"; grep -rl "SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -5 || true
 # Preload discovery: Tab Notes / SBrowser / SmartThings may ship as product
 # preload apps rather than USERDATA core apps (Tab EUX has no USERDATA).
 for pat in SamsungNotes Notes40 SBrowser SmartThings; do
