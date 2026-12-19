@@ -1,6 +1,16 @@
-# S26 live-system defaults (sourced by provisioning scripts).
+# Tab live-system defaults (sourced by provisioning scripts).
+# S26_EDITION / S26_ISO_VOLUME / S26_PERSIST_LABEL and their TAB_*
+# mirrors are appended by build-image.sh from the required
+# EDITION=private|open build variable.
 S26_WAYDROID_TYPE=VANILLA
 S26_SYSTEM_OTA=https://waydroid-atv.github.io/ota/a16-qpr2/system
 S26_VENDOR_OTA=https://waydroid-atv.github.io/ota/a16-qpr2/vendor
 S26_ANDROID_TRACK=a16-qpr2
 S26_BUNDLE=/usr/share/s26/bundle
+TAB_BUNDLE=/usr/share/s26/bundle
+# HOME (launcher) package for the Tab layer. s26-provision prefers a
+# placement.json row flagged "home": true; this is the fallback.
+# TODO(coordinator): confirm the Tab One UI Home package from the
+# harvested SM-X946B firmware and update this single line if it differs.
+TAB_HOME_PACKAGE=com.sec.android.app.launcher
+TAB_FIRMWARE_BASE=SM-X946B X946BXXS3AZL3
