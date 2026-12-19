@@ -1043,7 +1043,10 @@ run_build() {
     # matched vmlinuz-<ver> while grub.cfg asked for /live/vmlinuz).
     local iso_listing grub_refs ref
     iso_listing=$(xorriso -indev "$iso" -find /live 2>/dev/null || true)
-    grub_refs=$(xorriso -indev "$iso" -cat /boot/grub/grub.cfg 2>/dev/null | grep -oE '/live/[A-Za-z0-9._+-]+' | sort -u)
+    local tmp_cfg; tmp_cfg=$(mktemp)
+    xorriso -indev "$iso" -osirrox on -extract /boot/grub/grub.cfg "$tmp_cfg" >/dev/null 2>&1 || die "ISO kernel gate: cannot extract /boot/grub/grub.cfg from ISO"
+    grub_refs=$(grep -oE '/live/[A-Za-z0-9._+-]+' "$tmp_cfg" | sort -u) || die "ISO kernel gate: no /live refs parsed from grub.cfg"
+    rm -f "$tmp_cfg"
     [ -n "$grub_refs" ] || die "ISO kernel gate: no /live refs in grub.cfg"
     for ref in $grub_refs; do
         echo "$iso_listing" | grep -Fxq "$ref" || die "ISO kernel gate: grub.cfg references $ref but ISO lacks it (listing: $iso_listing)"
