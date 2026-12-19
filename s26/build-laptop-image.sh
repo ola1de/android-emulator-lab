@@ -22,10 +22,13 @@ python3 "$LP" "$WORK/super-stock.img" "$WORK/lp" >/dev/null
 ls -lh "$WORK/lp"
 
 SYSIMG="$WORK/lp/system.img"; PRODIMG="$WORK/lp/product.img"; VENDIMG="$WORK/lp/vendor.img"
-echo "== 2. grow system +600M, product +1600M =="
+echo "== 2. grow system +1200M, product +3200M =="
+# Product additions (52 Samsung apps ~1.6GB + media) overflowed the old
+# +1600M grow: debugfs write then creates size-only hollow files
+# (Blockcount 0, reads as zeros) — run29/31 privapp XML parse failure.
 grow() { local img=$1 add=$2; e2fsck -fy "$img" >/dev/null 2>&1 || true; local cur=$(dumpe2fs -h "$img" 2>/dev/null | awk '/Block count/{print $3}'); resize2fs "$img" $((cur+add)); }
-grow "$SYSIMG" 153600
-grow "$PRODIMG" 409600
+grow "$SYSIMG" 307200
+grow "$PRODIMG" 819200
 
 dbgS() { debugfs -w -R "$1" "$SYSIMG" >/dev/null 2>&1 || true; }
 dbgP() { debugfs -w -R "$1" "$PRODIMG" >/dev/null 2>&1 || true; }
@@ -40,10 +43,18 @@ for name, ctx in [("system_file","u:object_r:system_file:s0"),("vendor_file","u:
     open(os.path.join(sys.argv[1], name), "wb").write(ctx.encode() + b"\x00")
 PYEOF
 verify_size() { # img src dest
-  local want got
+  local want got blocks
   want=$(stat -c%s "$2")
   got=$(debugfs -R "stat $3" "$1" 2>/dev/null | awk '/User:/{for(i=1;i<=NF;i++) if($i=="Size:") print $(i+1)}' | head -1)
   [ "$want" = "$got" ] || { echo "VERIFY FAIL $3 want=$want got=${got:-none}"; exit 1; }
+  # debugfs write on a full filesystem creates a hollow file (size set,
+  # zero blocks, reads as NULs) without failing — check blocks + content.
+  blocks=$(debugfs -R "stat $3" "$1" 2>/dev/null | awk '/Blockcount:/{print $2}' | head -1)
+  if [ "$want" -gt 0 ] && [ "${blocks:-0}" = "0" ]; then echo "VERIFY FAIL $3 hollow file (size $want, 0 blocks) — filesystem full?"; exit 1; fi
+  if [ "$want" -lt 8388608 ]; then
+    debugfs -R "dump $3 /tmp/vfy-back" "$1" >/dev/null 2>&1
+    cmp -s "$2" /tmp/vfy-back || { echo "VERIFY FAIL $3 content mismatch"; exit 1; }
+  fi
 }
 verify_ctx() { # img dest
   debugfs -R "ea_list $2" "$1" 2>/dev/null | grep -q "security.selinux" || { echo "CTX FAIL $2"; exit 1; }
