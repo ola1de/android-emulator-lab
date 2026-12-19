@@ -1,7 +1,21 @@
-# Dell Chromebook 3100 (Fleex) — S26 Base Image Design (Route B)
+# Dell Chromebook 3100 (Fleex) — Tab Base Image Design (Route B, Tab re-base)
 
 Owner: Omotoso Omotayo Olawande. Phase: live-USB only. **No internal eMMC wipe in this phase.**
 Nothing in this document claims hardware works on Fleex; lab proof is a separate step.
+
+**Route A re-base (19 Dec 2026 08:35 WAT):** the Dell stick's Samsung layer is
+Galaxy Tab S12 Ultra software (SM-X946B, firmware X946BXXS3AZL3, One UI 9 /
+Android 17). S26 software is A56-only now. Everything already proven about the
+host (Debian 13, WayDroid-ATV A16-QPR2 VANILLA, two ISO editions, universal
+boot/firmware, tailored persistence, per-PC profiles, speed tiers, dual-OS
+coexistence, DKMS binder, LAB_MODE guard) carries over; only the Samsung layer
+and user-visible naming changed. Spec: `Tab-Universal-USB-Spec-19Dec2026.md`
+(goal files), which supersedes the S26 stick spec. The Tab app set is the
+coordinator's slim set (`TAB-SLIM-APP-SET.md`, lands with the firmware
+harvest); this document covers the host/base side and the bundle interface.
+Internal names (`s26-*` scripts and units, live user `s26`, `/var/lib/s26`,
+`/usr/share/s26`, `/run/s26`, `S26_*` env vars) are retained deliberately to
+avoid churn; everything user-visible says Tab.
 
 ## 1. Decision summary
 
@@ -12,13 +26,14 @@ Nothing in this document claims hardware works on Fleex; lab proof is a separate
 | Android image (primary) | **WayDroid-ATV regular build, LineageOS 23.2 / Android 16 QPR2 (SDK 36), VANILLA**, pinned `lineage-23.2-20260717` | Only ≥SDK35 option with a live OTA channel, fully-functional built-in ARM translation, and fully-functional Waydroid integration (see §3) |
 | Android image (fallback track) | WayDroid-ATV Android 15 (LineageOS 22.2, SDK 35), manual zip | Kept selectable in the build script; poorer ARM translation + broken `waydroid app install` (adb only) |
 | Official Waydroid images | **Rejected** | Official x86_64 channel is Android 13 / LineageOS 20 (SDK 33) — below the SDK 35 floor |
-| GAPPS vs VANILLA | **VANILLA** | S26/Samsung-style apps do not need Play services; smaller; no Play-certification friction; user may add a Google account later himself. See §3.3 |
+| GAPPS vs VANILLA | **VANILLA** | Tab/Samsung-style apps do not need Play services; smaller; no Play-certification friction; user may add a Google account later himself. See §3.3 |
 | Build system | Debian `live-build`, hybrid ISO, built in a `debian:13` Docker container on a GitHub Actions runner | Declarative, reproducible; this VM has no docker/qemu/xorriso, so the script targets the runner and ships a local `--check` mode |
-| Session | greetd autologin → cage (Wayland kiosk) → Waydroid fullscreen | Takeover-style S26 experience; VT switching kept (`cage -s`) so the user can always escape to a console |
+| Session | greetd autologin → cage (Wayland kiosk) → Waydroid fullscreen | Takeover-style Tab experience; VT switching kept (`cage -s`) so the user can always escape to a console |
 | Fallback desktop | labwc (wlroots stacking compositor) + foot + pcmanfm-qt-free minimal set | Lightweight, same wlroots stack as cage; reachable from GRUB entry and from the kiosk escape key |
-| Persistence | Two tailored live-boot volumes on the 64 GB stick: **S26 Private** (LUKS2, ext4 label `s26priv`) and **S26 Open** (plain ext4, label `s26open`), plus an exFAT `S26-SHARED` bridge | User decision 19 Dec 2026: one stick, two password versions with fully separate apps/accounts/files; Private passphrase at boot, Open readable by anyone holding the stick; shared area is the only bridge and is not private. See §10 |
-| Internal disk | **Never written.** Windows 11 stays on the internal 16 GB permanently; S26 is USB-only | User decision 19 Dec 2026 ("both OS"); internal-install phase retired. Stick tooling refuses internal devices (§10.7) |
-| Universality | x86_64 UEFI (removable shim `BOOTX64.EFI`) + BIOS hybrid fallback; per-PC probe adapts GPU/display/Wi-Fi/audio; honest tiers, never "works perfectly on any PC" | Spec: `S26-Universal-USB-Spec-19Dec2026.md` (goal files). Fleex remains the primary device and slowest tier |
+| Persistence | **Two ISO editions from one core** — `Tab-Private.iso` (LUKS2, ext4 label `tabpriv`) and `Tab-Open.iso` (plain ext4, label `tabopen`); the stick carries ONE edition at a time with one tailored persistence partition (~48 GB) plus an exFAT `TAB-SHARED` bridge (8 GB) | User pivot 19 Dec 2026 08:28 WAT (supersedes the 07:39 two-versions-on-one-stick design): install whichever edition he wants; Private passphrase at boot, Open readable by anyone holding the stick; switching = backup → write other ISO → setup → restore. Open is the first deliverable (Dell test), then Private. See §10 |
+| Samsung layer | **Galaxy Tab S12 Ultra (SM-X946B, X946BXXS3AZL3)** apps via the coordinator's Tab bundle (slim set, `TAB-SLIM-APP-SET.md`); identity props SM-X946B (cosmetic only, §6) | Route A re-base 19 Dec 2026 08:35 WAT: S26 software is A56-only; the PC stick runs Tab software. Tab apps needing SDK 37 are excluded honestly (runtime is SDK 36) |
+| Internal disk | **Never written.** Windows 11 stays on the internal 16 GB permanently; Tab is USB-only | User decision 19 Dec 2026 ("both OS"); internal-install phase retired. Stick tooling refuses internal devices (§10.7) |
+| Universality | x86_64 UEFI (removable shim `BOOTX64.EFI`) + BIOS hybrid fallback; per-PC probe adapts GPU/display/Wi-Fi/audio; honest tiers, never "works perfectly on any PC" | Spec: `Tab-Universal-USB-Spec-19Dec2026.md` (goal files). Fleex remains the primary device and slowest tier |
 
 ## 2. Target hardware (given, not re-verified here)
 
@@ -37,7 +52,7 @@ Nothing in this document claims hardware works on Fleex; lab proof is a separate
 The official OTA channel `https://ota.waydro.id/system/lineage/waydroid_x86_64/VANILLA.json`
 tops out at `lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip` (847,449,341 bytes,
 sha256 id `053552725bf4ae25e2d3f7e6f1947203294aa9d73dc17fe1f3abe646e5d3bd8a`) — LineageOS 20,
-Android 13, SDK 33. The S26 floor is SDK 35, so official images cannot be the base.
+Android 13, SDK 33. The Tab app floor is SDK 35, so official images cannot be the base.
 
 ### 3.2 WayDroid-ATV regular builds — A16-QPR2 primary, A15 fallback
 
@@ -67,18 +82,19 @@ WayDroid-ATV publishes regular (non-TV) builds for Android 13/14/15/16/16-qpr2 i
   does not work — use `adb install`); the project's feature table marks A15 ARM translation
   "available but with poor compatibility".
 
-**ARM translation is the deciding factor.** Every S26 APK ships `lib/arm64-v8a` only
-(coordinator spot-check: launcher, Gallery, HoneyBoard, Weather, Contacts, Calendar, Clock,
-Calculator, VoiceNote, Reminder). The March 2026 A16-QPR2 notes said "Poor ARM support for
+**ARM translation is the deciding factor.** Samsung Tab APKs ship `lib/arm64-v8a`
+only (the coordinator's Tab slim set — tablet One UI Home, Samsung Notes, DeX
+components, Gallery, My Files, Weather, Calendar, Clock, Calculator and the
+rest that pass SDK + x86_64 tests; see `TAB-SLIM-APP-SET.md`). The March 2026 A16-QPR2 notes said "Poor ARM support for
 x86 builds, try my Android 14 build" — but the July 2026 release explicitly fixes this
 ("ARM translation layer is fully functional now"). A14 (SDK 34) is below the floor anyway.
 So: **A16-QPR2 20260717 is the primary; A15 stays as a script-selectable fallback** in case
-a specific S26 APK misbehaves on SDK 36. The coordinator lab-tests A16-QPR2 first; this
+a specific Tab APK misbehaves on SDK 36. The coordinator lab-tests A16-QPR2 first; this
 design follows that order.
 
 ### 3.3 VANILLA, not GAPPS
 
-- S26 system apps (launcher, Gallery, keyboard, clock, etc.) do not depend on Google Play
+- Tab system apps (launcher, Gallery, keyboard, clock, etc.) do not depend on Google Play
   services; they are installed as APKs by our own provisioning.
 - GAPPS adds ~300 MB and Play Protect certification friction: an uncertified Waydroid device
   must register its `android_id` at `google.com/android/uncertified` per Google account
@@ -97,7 +113,7 @@ ARM translation layer"; the regular-build feature table lists ARM translation su
 A13–A17, with A15 asterisked as poor). The July 2026 changelog's "fully functional now"
 refers to this bundled layer. Therefore the primary track does **not** run `waydroid_script`.
 
-Contingency (documented, not default): if lab testing shows an S26 APK still failing, the
+Contingency (documented, not default): if lab testing shows a Tab APK still failing, the
 fallback is `casualsnek/waydroid_script` (or its maintained fork) installing **libndk**
 (Google's translation from guybrush firmware). Notes:
 
@@ -159,14 +175,16 @@ real numbers after the first runner build.
 | Waydroid | `waydroid` 1.6.3+ds-3~bpo13+1 (backports), `lxc`, `python3-gbinder`, `python3-trio`, `nftables`/`iptables`, `dnsmasq-base` | ~200 MB |
 | Android images | `system.img` (from 1.10 GB zip) + `vendor.img` (from 211 MB zip), stored under `/etc/waydroid-extra/images/` in the squashfs | ~2.6 GB (sparse ext4; compresses well) |
 | Tools/debug | `htop`, `evtest`, `usbutils`, `pciutils`, `nano`, `curl`, `ca-certificates`, `adb` (`android-tools-adb`, needed for A15 fallback + provisioning) | ~120 MB |
-| S26 assets | wallpapers/sounds/fonts/bootanim substitute from `S26_ASSETS_DIR` (copied read-only at build) | ~50–150 MB |
+| Tab assets | wallpapers/sounds/fonts/boot animation from the Tab bundle media (copied read-only at build) | ~50–150 MB |
 
 **Universal delta (19 Dec 2026):** universal firmware set (AMD graphics, Atheros,
 Realtek, Broadcom, `firmware-linux-nonfree`, `amd64-microcode`) ≈ +120–180 MB installed
-(~+60–90 MB in squashfs); S26 bundle (21 APKs, 741.85 MB, + ~110 MB media/jars) ≈ +850 MB
-installed, mostly incompressible APK payload. **Revised estimate: installed system
+(~+60–90 MB in squashfs); the Tab bundle (slim set; final size lands with the
+coordinator's harvest — the retired S26 bundle measured 21 APKs, 741.85 MB, +
+~110 MB media/jars) ≈ +850 MB installed as a planning figure, mostly
+incompressible APK payload. **Revised estimate: installed system
 ~5.8–6.3 GB, squashfs ISO ~2.9–3.3 GB.** The old ≤6 GB internal-fit target is retired
-(Windows keeps the internal disk; S26 is USB-only). `FLEEX_ONLY=1` remains only as a
+(Windows keeps the internal disk; Tab is USB-only). `FLEEX_ONLY=1` remains only as a
 size-reduction variant that drops the universal firmware set (~150 MB); it is no longer
 an internal-install route.
 4 GB RAM budget: host (kernel+cage+PipeWire+NetworkManager) ~700 MB; Android 16 container
@@ -186,18 +204,25 @@ MrChromebox UEFI (ESC → USB)
               waydroid session start, waydroid show-full-ui (fullscreen takeover)
 ```
 
-GRUB entries (see `config/boot/grub/grub.cfg`; full universal design in §10):
+GRUB entries (per edition: `config/boot/grub/grub-private.cfg` /
+`grub-open.cfg`, selected at build time by `EDITION=private|open` and
+installed into the ISO as `boot/grub/grub.cfg`; full design in §10.3).
+Each ISO contains ONLY its own edition's entries:
 
-1. **S26 Private (kiosk)** — default; LUKS persistence (`persistence-label=persistence
-   persistence-encryption=luks`), passphrase prompt at boot
-2. **S26 Open (kiosk, no password)** — plain persistence (`persistence-label=s26open`);
-   never prompts, never unlocks Private
-3. **S26 Private / Open (safe graphics)** — `nomodeset` + `s26.graphics=safe`
-   (software rendering forced for Waydroid)
-4. **S26 Fallback desktop (Private)** — `s26.session=desktop`, labwc
-5. **S26 No-persistence (fresh, unlocks nothing)** — boots without touching either volume
+| Entry | Private ISO | Open ISO |
+|---|---|---|
+| Default kiosk | **Tab Private (kiosk)** — `persistence persistence-encryption=luks persistence-label=tabpriv persistence-media=removable-usb`, passphrase prompt at boot | **Tab Open (kiosk, no password)** — `persistence persistence-label=tabopen persistence-media=removable-usb`, no encryption params anywhere |
+| Safe graphics | Tab Private (safe graphics) — `nomodeset` + `s26.graphics=safe` | Tab Open (safe graphics) — same, Open params |
+| Fallback desktop | Tab Fallback desktop (Private) — `s26.session=desktop`, labwc | Tab Fallback desktop (Open) — same, Open params |
+| Fresh | Tab No-persistence (fresh, unlocks nothing) — no persistence params, `s26.fresh=1` | same |
 
-All entries carry `psi=1` and `console=tty0 console=ttyS0,115200` (lab serial contract).
+All entries carry `psi=1`, `console=tty0 console=ttyS0,115200` (lab
+serial contract), `username=s26` (internal live user, retained),
+`hostname=tab-universal`, `s26.session=kiosk|desktop` and
+`tab.version=private|open` (readers still accept legacy
+`s26.version`). GRUB searches for its edition's ISO volume
+label (`TAB-PRIVATE` / `TAB-OPEN`); the default entry is always the
+edition's kiosk entry (no cross-edition default selection).
 There is no Fleex-specific entry: `s26-probe` applies the Fleex profile automatically on
 DMI match, so a separate entry would boot the identical system.
 
@@ -210,11 +235,12 @@ labwc session with foot terminal, file manager and NetworkManager applet equival
 
 ### 4.4 Persistence design (64 GB stick) — superseded by §10.3
 
-The original single `/ union` persistence design is replaced by the two-version
-tailored design in §10.3 (Private LUKS + Open plain + exFAT bridge, tailored
+The original single `/ union` persistence design is replaced by the
+two-edition tailored design in §10.3 (one persistence partition per
+edition — Private LUKS or Open plain — plus exFAT bridge, tailored
 `persistence.conf`, volatile journal, zram-only swap). Stick setup is
-`build/universal/make-stick.sh`; backup/restore is
-`build/universal/s26-persistence-backup.sh`.
+`build/universal/make-stick.sh`; backup/restore (including
+cross-edition migration) is `build/universal/s26-persistence-backup.sh`.
 
 ### 4.5 Image layout
 
@@ -241,8 +267,9 @@ Squashfs root highlights:
 
 Waydroid is initialised **at build time** inside the chroot (`waydroid init -f` with the
 pre-seeded images in `/etc/waydroid-extra/images/`), so first boot on Fleex needs no network
-and no download. S26 props are applied to `/var/lib/waydroid/waydroid.cfg` `[properties]`
-and `waydroid_base.prop` at build time, then re-asserted by `s26-firstboot` (idempotent).
+and no download. Tab props (`tab.props`) are applied to
+`/var/lib/waydroid/waydroid.cfg` `[properties]` and `waydroid_base.prop` at
+build time, then re-asserted by `s26-firstboot` (idempotent).
 
 ## 5. Fleex hardware configuration
 
@@ -336,47 +363,74 @@ the lab decides which path Fleex needs. Search key maps to Super/Meta.
 - Wi-Fi: AC9560 + `firmware-iwlwifi` + NetworkManager; regulatory domain left default
   (user sets country in fallback desktop if needed). Bluetooth via `bluez` (same card).
 
-## 6. S26 identity props — safest subset
+## 6. Tab identity props — safest subset
 
 Applied via Waydroid's supported property mechanism (`/var/lib/waydroid/waydroid.cfg`
 `[properties]` + `waydroid_base.prop`, applied with `waydroid upgrade --offline`), **not**
-by editing `system.img` build.prop directly.
+by editing `system.img` build.prop directly. The props live in
+`config/usr/share/s26/tab.props` (internal `s26` directory name retained).
 
-**Set (cosmetic identity, low risk):**
+**Set (cosmetic identity, low risk) — Galaxy Tab S12 Ultra:**
 
 ```
 ro.product.brand=samsung
 ro.product.manufacturer=samsung
-ro.product.model=SM-S942B
-ro.product.name=s26x
-ro.product.device=s26x
-ro.build.product=s26x
+ro.product.model=SM-X946B
+ro.product.name=x946b        # TODO(coordinator): confirm Tab device codename
+ro.product.device=x946b      # from harvested build.prop; tab.props is the
+ro.build.product=x946b       # single place that carries the placeholder
+ro.sf.lcd_density=160        # tablet smallest-width at 1366x768 (see below)
 persist.waydroid.multi_windows=false
 persist.waydroid.width=1920   (lab-tune to panel native; Fleex panels are typically 1366x768 or 1920x1080 — firstboot detects via wlr-randr and sets)
 persist.waydroid.height=1080
 ```
+
+**Tablet layout + DeX honesty:**
+
+- Density 160 dpi puts the 1366×768 panel at smallest-width 768dp
+  (≥ 600dp = tablet UI); at 240 dpi it would be 512dp and Tab apps would
+  fall back to phone layouts. `tab.props` sets `ro.sf.lcd_density=160`;
+  `s26-provision` re-asserts `wm density 160` best-effort. Lab verifies
+  per-app tablet behaviour.
+- Host multi-window stays off (`persist.waydroid.multi_windows=false`):
+  cage is a single-client kiosk compositor, and `show-full-ui` is the
+  takeover path. DeX-style resizable windows are enabled **inside
+  Android** instead: `s26-provision` sets `enable_freeform_support`,
+  `force_resizable_activities` and `enable_non_resizable_multi_window`
+  (all best-effort, logged). Real Samsung DeX depends on Samsung
+  framework services that do not exist in WayDroid-ATV; it is **not
+  faked** — freeform behaviour is lab-verified-or-not, and the first-boot
+  notes say so plainly.
+- S Pen: no S Pen hardware exists on this PC class. Samsung Notes and
+  other Tab apps receive mouse/touchpad input only; pen-only features
+  stay unavailable and are not emulated (stated in the edition notes).
+- No phone dialer/SMS: the Tab has none; calls and texts stay on the
+  user's A56. Knox, Secure Folder, Samsung Pay and Galaxy AI silicon
+  features cannot work on Intel hardware — same honest list as before.
 
 **Deliberately NOT spoofed:**
 
 - `ro.build.fingerprint` and the `ro.*.build.fingerprint` family, `ro.build.id`,
   security-patch levels, `ro.boot.*` verified-boot props. WayDroid-ATV already spoofs a
   Pixel Tablet fingerprint so Google sign-in does not demand Play certification; overriding
-  it with a Samsung fingerprint would break that and gains nothing for S26 apps.
+  it with a Samsung fingerprint would break that and gains nothing for Tab apps.
 - Play Integrity cannot be passed by prop spoofing on modern Android: `MEETS_DEVICE_INTEGRITY`
   requires hardware-backed attestation with a locked bootloader and certified manufacturer
   image; a container on a Chromebook has neither. Any fingerprint spoof is at best cosmetic
   and at worst gets the fingerprint banned for spoofing. Banking/Wallet-grade apps will not
   work in Waydroid regardless — documented for the user, not worked around.
 - Risks of even the cosmetic subset: a few apps gate features on `ro.product.model`
-  (usually beneficial here — S26 apps expect a Samsung model); Play Store device filtering
+  (usually beneficial here — Tab apps expect a Samsung tablet model); Play Store device filtering
   uses more than the model string, so VANILLA + direct APK install remains the reliable
   path. If an app misbehaves, `s26-firstboot --reset-props` restores WayDroid-ATV defaults.
 
-The S26 media (wallpapers, sounds, fonts, bootanimation substitute) is copied read-only
-from `S26_ASSETS_DIR` at build time into `/usr/share/s26/assets/` and pushed into Android
-by firstboot (wallpaper via `cmd wallpaper` / settings, sounds to `/data/media` ringtone
-dirs, fonts via overlay only if the S26 app pack requires it — font overlay into
-`/system/fonts` via Waydroid overlay dir, never by remounting system.img rw).
+The Tab media (wallpapers, sounds, fonts, and the 1366×768 landscape
+boot animation generated from Tab wallpaper) arrives in the Tab bundle's
+`media/` and is staged by `s26-stage-overlay` — bootanimation to
+`overlay/system/media/bootanimation.zip`, sounds to
+`overlay/system/media/audio/`, fonts to `overlay/system/fonts/` — never by
+remounting system.img rw. Wallpaper is also pushed by provisioning
+(`cmd wallpaper`, best-effort).
 
 ## 7. Fallback routes assessed (brief)
 
@@ -391,8 +445,12 @@ dirs, fonts via overlay only if the S26 app pack requires it — font overlay in
 
 ## 8. Known unknowns (lab must answer)
 
-1. Does the A16-QPR2 bundled ARM translation run all ten spot-checked S26 APKs on UHD600
-   at acceptable speed? (Coordinator lab-tests this first.)
+1. Does the A16-QPR2 bundled ARM translation run the Tab slim set on UHD600
+   at acceptable speed? (Coordinator lab-tests this first.) Which Tab apps
+   need SDK 37 and are therefore excluded from the slim set?
+1b. DeX/freeform: do the freeform settings produce usable resizable windows
+   in the Tab launcher/apps at 1366×768, and do Tab apps pick tablet
+   layouts at density 160? (Samsung DeX proper is not expected — §6.)
 2. Fleex panel native resolution + Waydroid display scaling at that resolution.
 3. `sof-glkda7219max` UCM from `alsa-ucm-conf-cros` on trixie alsa-lib: speakers, headset
    jack detect, internal mic, HDMI audio — each separately.
@@ -401,7 +459,7 @@ dirs, fonts via overlay only if the S26 app pack requires it — font overlay in
    fallback may be needed.
 6. Suspend/resume reliability + audio-after-resume on Fleex under MrChromebox.
 7. Waydroid battery/backlight passthrough behaviour on this EC.
-8. Real RAM headroom with Android 16 + S26 launcher on 4 GB; whether zram sizing needs
+8. Real RAM headroom with Android 16 + Tab launcher on 4 GB; whether zram sizing needs
    tuning or the A15 fallback (lighter) is required.
 9. Touchpad quirks (pressure range) under libinput.
 10. Whether `waydroid init` at build time inside live-build's chroot completes cleanly
@@ -416,13 +474,35 @@ dirs, fonts via overlay only if the S26 app pack requires it — font overlay in
 
 ## 10. Universal USB + dual-OS design (19 Dec 2026)
 
-Requirements source: `S26-Universal-USB-Spec-19Dec2026.md` plus the user's locked
-decisions of 19 Dec 07:39–07:40 WAT: LUKS-encrypted data by default; **two versions on
-one stick** (S26 Private + S26 Open, separate apps/accounts/files, exFAT bridge only);
-**Windows 11 stays internal permanently** (no internal-install phase). Honest tiers
-apply throughout: Tier 1 Intel/AMD GPU + USB 3 + 8 GB+; Tier 2 hybrid/NVIDIA-software/
-4 GB/USB 2; Tier 3 ARM/32-bit/USB-locked will not boot. Nothing here claims hardware
-works; the lab proves live-mode Waydroid start, per-PC profiles and timings.
+Requirements source: `Tab-Universal-USB-Spec-19Dec2026.md` (which
+supersedes the S26 stick spec) plus the user's decisions of 19 Dec 2026:
+**two ISO editions from one core** — `Tab-Private.iso` (LUKS,
+passphrase at boot) and `Tab-Open.iso` (no password) — install
+whichever he wants, one edition on the stick at a time;
+**Windows 11 stays internal permanently** (no internal-install
+phase). **Pivot history:** the 07:39 design put two persistence
+partitions (Private 28 GB + Open 20 GB) on one stick behind one
+dual-entry GRUB menu; the user corrected this at 08:28 — "both"
+means two different ISO versions he can install whichever he wants —
+and at 08:29 chose **Open as the first deliverable** (Dell hardware
+test with test accounts only, then switch to Private). The
+two-partition design is retired; §10.3 describes the edition design
+that replaced it. **S26→Tab history:** at 08:35 WAT the user split the
+software targets — S26 software for the A56, Tab software for his PCs
+(Route A) — so the stick was re-based to SM-X946B: editions renamed
+(`Tab-Private.iso`/`Tab-Open.iso`, labels `tabpriv`/`tabopen`, volumes
+`TAB-PRIVATE`/`TAB-OPEN`), `s26.version` became `tab.version` (legacy
+param still accepted by readers), hostname became `tab-universal`,
+identity became SM-X946B (`tab.props`), and the shared bridge became
+`TAB-SHARED`. Tooling recognises legacy S26 labels only to refuse old
+S26 ISOs with rewrite guidance and to migrate old data forward. Honest tiers apply throughout: Tier 1 Intel/AMD
+GPU + USB 3 + 8 GB+; Tier 2 hybrid/NVIDIA-software/4 GB/USB 2;
+Tier 3 ARM/32-bit/USB-locked will not boot. Nothing here claims
+hardware works; the lab proves live-mode Waydroid start, per-PC
+profiles, per-edition persistence behaviour and timings. The user's
+sequence (Windows audio Steps 1–5, USB speed check, then the Open
+live test) is external to this build; nothing in the build assumes
+those steps are skipped.
 
 ### 10.1 Universal boot
 
@@ -454,55 +534,115 @@ kernel HDA/USB audio for generic PCs alongside the Fleex SOF/UCM setup (§5.2); 
 SOF runtime-PM fix now exits immediately when the GLK controller (`8086:3198`) is
 absent. Size delta and the retired internal-fit target: §4.2.
 
-### 10.3 Two-version tailored persistence
+### 10.3 Two ISO editions, one tailored persistence partition each
 
-Stick layout (default split, adjustable in `make-stick.sh`): ESP ~0.5 GB + core
-ISO ~3 GB (as built), then **Private 28 GB** (LUKS2 → ext4 label `s26priv`),
-**Open 20 GB** (ext4 label `s26open`), **Shared 8 GB** (exFAT label `S26-SHARED`).
-Leftover space goes to Private. Setup confirms sizes, asks which version boots by
-default (Private unless changed) and writes a `grubenv` (`s26_default`) onto
-S26-SHARED; `grub.cfg` loads it via the exfat module and falls back to Private on
-any failure (lab verifies the load_env path).
+The build produces two ISOs from the same core, selected by the
+required `EDITION=private|open` build variable (no silent default —
+the editions differ in whether user data is encrypted, so guessing
+would be a safety bug; `--check` refuses a missing/invalid edition):
 
-- Selection: live-boot `persistence-label=s26priv|s26open` picks the volume
-  (supported in trixie live-boot, man live-boot(7)); both entries carry
-  `persistence-media=removable-usb`; Private adds `persistence-encryption=luks`,
-  Open omits it (never prompts, never unlocks Private). No-persistence entry
-  unlocks nothing. Wrong-passphrase behaviour: cryptsetup re-prompts in the
-  initramfs; abandoning the prompt leaves Private locked (boot without
-  persistence or pick Open) — the stick is never bricked, and a wrong passphrase
-  must never fall back to Open's data (lab isolation test).
-- **Pivot rule:** if `persistence-label` selection proves unreliable in the lab
-  (wrong volume mounted, cross-contamination, LUKS prompt on Open), do not ship
-  it. Pivot to separate system partitions per version (two squashfs roots, one
-  per version, selected by GRUB `live-media` path) or a full-install-to-USB
-  two-root layout. Cross-contaminating profiles are never acceptable; the
-  pivot keeps the same partition sizes and setup flow, only the boot selection
-  mechanism changes.
-- Tailored `persistence.conf` (both volumes): `/home union`, `/var/lib/waydroid union`,
-  `/var/lib/s26 bind`, `/var/lib/bluetooth bind`,
-  `/etc/NetworkManager/system-connections bind`. Deliberately NOT persisted:
-  `/var/log` (journald `Storage=volatile` + caps), `/var/cache`, `/tmp`, `~/.cache`
-  (tmpfs symlink via tmpfiles.d), apt state. Persistence volumes are remounted
-  `noatime` by `s26-probe`. Swap is zram-only (`systemd-zram-generator`, zstd,
-  `min(ram/2, 4096)` MB); no swap file/partition ever touches the stick.
+| | `Tab-Private.iso` | `Tab-Open.iso` |
+|---|---|---|
+| ISO volume label | `TAB-PRIVATE` | `TAB-OPEN` |
+| Lab build name | `Tab-Private-lab.iso` | `Tab-Open-lab.iso` |
+| GRUB source | `config/boot/grub/grub-private.cfg` | `config/boot/grub/grub-open.cfg` |
+| Default entry | Tab Private (kiosk) | Tab Open (kiosk, no password) |
+| Persistence params | `persistence persistence-encryption=luks persistence-label=tabpriv persistence-media=removable-usb` | `persistence persistence-label=tabopen persistence-media=removable-usb` (no encryption params anywhere) |
+| Persistence partition | LUKS2 → ext4 label `tabpriv` | plain ext4 label `tabopen` |
+| First-boot note | passphrase + recovery passphrase | test accounts only; anyone with the stick can read Open |
+| Role | daily use, real accounts | first deliverable: Dell hardware/app test |
+
+Both ISOs share the core system, apps, universal drivers, safe-
+graphics entry, fallback desktop and a no-persistence fresh entry
+(unlocks nothing; carries `tab.version=<edition> s26.fresh=1` so the
+edition is still known). The edition is also baked into the image
+(`/usr/share/s26/edition`, `TAB_EDITION`/`S26_EDITION` in
+`/etc/default/s26`) and recorded in the build manifest; `s26-probe`
+cross-checks the baked edition against `tab.version` on the command
+line (legacy `s26.version` still accepted) and records any
+mismatch in the per-PC profile. live-build's `--bootappend-live` is
+generated from the same edition variables as the GRUB file, so the
+BIOS path cannot drift from the UEFI menu.
+
+Stick layout per edition (64 GB stick): ESP ~0.5 GB + core ISO ~3 GB
+(as built), then **one persistence partition using nearly all free
+space (~48 GB)** and **Shared 8 GB** (exFAT label `TAB-SHARED`,
+`--shared-gb` adjustable 0/4–16). No split decision: the installed
+edition gets the space. `make-stick.sh` reads the edition from the
+stick's ISO label and refuses any mismatch with `--edition`/`--iso`
+(including verifying `--iso` against its `.sha256` sidecar when
+present), refuses internal/non-removable devices and unknown
+partitions, and requires typed device-name + `ERASE` confirmations.
+
+- **Switching editions:** back up (`s26-persistence-backup.sh`) →
+  write the other ISO → run its `make-stick.sh` → restore. Setup
+  ALWAYS recreates persistence cleanly: any existing `tabpriv`/
+  `tabopen`/LUKS partition (or a legacy `s26priv`/`s26open` one from
+  a pre-Tab stick) is removed (explicit warning + typed
+  confirmation), and final verification requires exactly one
+  persistence partition of the target edition and no orphan from the
+  other or from the legacy labels. If an existing `TAB-SHARED`
+  partition is still present (a legacy `S26-SHARED` is recognised and
+  its label updated to `TAB-SHARED` when kept),
+  setup asks keep-shared-files (preserve partition content; only its
+  README is refreshed and any stale `grubenv` from the retired
+  design is removed) vs recreate. Writing an ISO with dd/Rufus
+  replaces the partition table, so shared files survive a switch
+  only when the partition is still present or were copied off first
+  — setup wording states this plainly.
+- **Wrong-passphrase behaviour (Private):** cryptsetup re-prompts in
+  the initramfs; abandoning the prompt leaves Private locked (boot
+  the fresh entry instead) — the stick is never bricked, and a wrong
+  passphrase must never fall back to readable data (lab proof).
+  Open has no prompt and no LUKS params, so it cannot unlock a
+  Private volume even if one were present — and setup guarantees
+  none is.
+- **Isolation argument (lab must prove):** isolation is now
+  structural — a Private ISO contains no Open entries or params and
+  vice versa (`--check` fails on any cross-edition contamination),
+  and setup leaves exactly one persistence partition. Lab proofs per
+  edition: Private unlocks with the correct passphrase, wrong
+  passphrases never unlock, data unreadable offline without the
+  passphrase; Open boots with no prompt; both pass the same Tab app
+  matrix and persistence-across-reboot tests; the Open→Private
+  backup/restore migration is a required proof (it is the user's
+  planned path after the Dell test).
+- Tailored `persistence.conf` (both editions): `/home union`,
+  `/var/lib/waydroid union`, `/var/lib/s26 bind`,
+  `/var/lib/bluetooth bind`,
+  `/etc/NetworkManager/system-connections bind`. Deliberately NOT
+  persisted: `/var/log` (journald `Storage=volatile` + caps),
+  `/var/cache`, `/tmp`, `~/.cache` (tmpfs symlink via tmpfiles.d),
+  apt state. Persistence volumes are remounted `noatime` by
+  `s26-probe`. Swap is zram-only (`systemd-zram-generator`, zstd,
+  `min(ram/2, 4096)` MB); no swap file/partition ever touches the
+  stick.
 - LUKS2 parameters (Private): AES-XTS 512-bit, SHA-512, argon2id
-  `--iter-time 2000 --pbkdf-memory 262144 --pbkdf-parallel 2` — targets ~2–3 s unlock
-  on Celeron-class CPUs with a 256 MB memory cap safe on 4 GB machines. The user sets
-  the passphrase in the setup terminal (never via chat, never logged); setup generates
-  a 24-character letters+digits recovery passphrase, adds it as a second slot, shows
-  it once for offline storage, verifies both slots unlock (`--test-passphrase` +
-  `luksDump` slot count ≥ 2) and refuses to finish otherwise.
-- Isolation argument (lab must prove): Private and Open are separate filesystems;
-  each boot mounts exactly one persistence volume; homes, Waydroid data, S26 state
-  and NetworkManager connections are per-volume. P/S system apps exist in both
-  (they ship in the read-only squashfs overlay) but their data, accounts and
-  U-installed apps are fully separate. The only shared writable area is
-  `S26-SHARED`. Lab isolation tests: plant marker files/accounts in Private, boot
-  Open, prove absence + no passphrase prompt; and vice versa.
-- Backup/restore: `s26-persistence-backup.sh`, per version (tar filename carries
-  the volume label; restore refuses cross-version restores, unlocks Private first,
-  verifies checksums, refuses non-S26 volumes). Private backups only while unlocked.
+  `--iter-time 2000 --pbkdf-memory 262144 --pbkdf-parallel 2` —
+  targets ~2–3 s unlock on Celeron-class CPUs with a 256 MB memory
+  cap safe on 4 GB machines. The user sets the passphrase in the
+  setup terminal (never via chat, never logged); setup generates a
+  24-character letters+digits recovery passphrase, adds it as a
+  second slot, shows it once for offline storage, verifies both
+  slots unlock (`--test-passphrase` + `luksDump` slot count ≥ 2),
+  and refuses to finish until the user types the recovery
+  passphrase back correctly.
+- Backup/restore: `s26-persistence-backup.sh` detects the edition by
+  volume label (`tabpriv`/`tabopen`; legacy `s26priv`/`s26open`
+  volumes can still be backed up so their data migrates into Tab, but
+  restore targets must be Tab volumes). Private backups only while
+  unlocked. The backup format (`tab-persistence-*.tar` + sha256
+  manifests + edition metadata; legacy `s26-persistence-*.tar`
+  backups restore too) is edition-agnostic, so restore works into
+  either edition:
+  Open→Private migration encrypts at rest; Private→Open requires an
+  extra explicit `MAKE-OPEN` confirmation that the data becomes
+  readable. Restore refuses non-Tab volumes, checksum failures, and
+  overwriting the running system's persistence volume (restore from
+  the fresh entry). After a migration restore, the target edition's
+  first-boot note is shown once even though provisioning markers
+  carried over (per-edition note markers in `s26-firstboot`/
+  `s26-provision`).
 
 ### 10.4 Per-PC adaptation (`s26-probe`)
 
@@ -510,7 +650,8 @@ Root oneshot before greetd, every boot. Fast path (seconds): render nodes + driv
 (`/dev/dri/renderD*`, sysfs `DRIVER`), Wi-Fi/BT/audio inventory (`lspci`/`lsusb`),
 panel native mode (DRM sysfs preferred mode), RAM, boot-stick USB link speed
 (sysfs `speed` / `lsusb -t`), internal NTFS detection (blkid only, no mount),
-S26-SHARED bind into Android media. Writes `/var/lib/s26/profiles/<key>.json`
+TAB-SHARED bind into Android media (legacy `S26-SHARED` mounted via
+fallback). Writes `/var/lib/s26/profiles/<key>.json`
 (key = SHA-256 of DMI vendor|product|board|serial, truncated; raw serial never
 stored) and `/run/s26/env` for the kiosk/provisioning.
 
@@ -521,13 +662,13 @@ stored) and `/run/s26/env` for the kiosk/provisioning.
 - NVIDIA-only / no accelerated node / safe-graphics entry: software-rendering
   profile — `[properties] ro.hardware.gralloc=default`, `ro.hardware.egl=swiftshader`;
   host compositor `WLR_RENDERER=pixman` + `LIBGL_ALWAYS_SOFTWARE=1`; console banner
-  plus `Download/S26-SAFE-GRAPHICS.txt` inside Android.
+  plus `Download/TAB-SAFE-GRAPHICS.txt` inside Android.
 - Fleex detection (DMI Dell/3100/Fleex/Octopus): Fleex profile — SOF runtime-PM
   service active, 1366×768 default when EDID is missing, top-row hwdb/keyd path
   unchanged (§5.3; keyd enable remains a lab decision).
 - RTC: image treats RTC as UTC (`/etc/adjtime` UTC + `set-local-rtc 0`). Probe
   records `rtc_mode=utc-expected` and, on Windows-dual PCs, the note that Windows
-  needs `RealTimeIsUniversal=1` via `DUALOS-WINDOWS-PREP.ps1` (S26 cannot read the
+  needs `RealTimeIsUniversal=1` via `DUALOS-WINDOWS-PREP.ps1` (Tab cannot read the
   Windows registry to verify). On non-dual PCs UTC RTC is standard Linux behaviour
   and does not shift the host clock beyond normal Linux semantics.
 
@@ -541,16 +682,21 @@ small-file MB/s: fast ≥ 10, medium 3–10, slow < 3 (typical flash drives: 0.5
 Stored in the profile; slow tier sets Android animation scales to 0.5, skips
 aggressive pre-compile (dexopt stays on-demand; Android caches remain in `/data` on
 persistence — unavoidable, hence the warning), and pushes
-`Download/S26-SLOW-STICK.txt` once. No-persistence boots skip the benchmark
+`Download/TAB-SLOW-STICK.txt` once. No-persistence boots skip the benchmark
 (tier `unknown-nopersist`) rather than measuring tmpfs.
 
-### 10.6 S26 provisioning (bundle-driven)
+### 10.6 Tab provisioning (bundle-driven)
 
-Bundle contract (`S26_ASSET_BUNDLE` dir, or `S26_ASSET_BUNDLE_URL` +
-`S26_ASSET_BUNDLE_SHA256` zip): `placement.json` (apps: package/apk/placement P|S|U,
-optional `overlay_dir`), `apks/`, `framework/` (saiv.jar, samsungkeystoreutils.jar),
+Bundle contract (`ASSET_BUNDLE` dir, or `ASSET_BUNDLE_URL` +
+`ASSET_BUNDLE_SHA256` zip; `S26_ASSET_BUNDLE*` still accepted as
+fallbacks): `placement.json` (apps: package/apk/placement P|S|U,
+optional `overlay_dir`, optional `"home": true` on the launcher row),
+`apks/`, `framework/` (saiv.jar, samsungkeystoreutils.jar),
 `permissions/` (privapp-permissions + feature + library XMLs), `media/audio/`,
-`media/fonts/`, `media/bootanimation.zip` (landscape), `media/wallpapers/`.
+`media/fonts/`, `media/bootanimation.zip` (Tab 1366×768 landscape,
+generated by the coordinator from Tab wallpaper), `media/wallpapers/`.
+The bundle layout is unchanged from the S26 era — `placement.json`
+drives P/S/U — so the Tab harvest drops into the same interface.
 
 - Build time: bundle copied to `/usr/share/s26/bundle`; `s26-stage-overlay` stages
   P → `overlay/system/priv-app/<dir>/`, S → `overlay/system/app/<dir>/`, jars →
@@ -570,20 +716,42 @@ optional `overlay_dir`), `apks/`, `framework/` (saiv.jar, samsungkeystoreutils.j
   first-boot init), props applied, session started, U rows installed via
   `waydroid app install` with `adb install -r -g` fallback; per-app
   `INSTALL OK/FAIL` in `/var/log/s26-provision.log` copied to persisted
-  `/var/lib/s26/provision.log`. One UI Home set as HOME activity; wallpaper +
-  ringtone best-effort. Each version provisions independently on its first boot.
+  `/var/lib/s26/provision.log`. HOME is set without hardcoding a
+  launcher: a `placement.json` row flagged `"home": true` wins, else
+  `TAB_HOME_PACKAGE` (`/etc/default/s26`, default
+  `com.sec.android.app.launcher` — coordinator confirms the Tab One UI
+  Home package from the harvest; that one line is the place to change
+  it), applied via the HOME role manager with a resolved-component
+  fallback. Tablet density 160 and the freeform settings (§6) are
+  applied here, best-effort and logged. Wallpaper + ringtone
+  best-effort. Each edition provisions independently on its
+  first boot; `tab.version` from the command line drives the
+  edition note (Private: passphrase/recovery; Open: test accounts
+  only, anyone with the stick can read it, switch to Private before
+  real accounts), shown once per edition even after a cross-edition
+  restore. Per-PC profile and benchmark behaviour are unchanged by
+  edition.
 - `FLEEX_ONLY=1` is retained only as a firmware-size variant; the internal-fit
   target it served is retired (§4.2).
 
-### 10.7 Dual-OS coexistence (Windows internal, S26 USB)
+### 10.7 Dual-OS coexistence (Windows internal, Tab USB)
 
-- S26 and its tooling never write to internal disks: `make-stick.sh` refuses
-  non-removable/non-USB devices, the running system's disk, and any device without
-  the `S26LIVE` label; explicit device argument + typed confirmation required.
-  GRUB installs only to the stick ESP (removable path).
-- Shared bridge: `S26-SHARED` exFAT (default 8 GB) automounted at `/mnt/s26-shared`
-  (systemd automount by label) and bind-mounted by `s26-probe` into
-  `~/.local/share/waydroid/data/media/0/S26-Shared` so Android Files/Gallery see
+- Tab and its tooling never write to internal disks: `make-stick.sh` refuses
+  non-removable/non-USB devices, the running system's disk, any device without
+  exactly one edition label (`TAB-PRIVATE` / `TAB-OPEN`; the retired `S26LIVE`
+  combined image and old S26 edition ISOs are refused with rewrite
+  guidance), edition mismatches, and
+  unknown partitions; explicit device argument + typed device-name and `ERASE`
+  confirmations required. GRUB installs only to the stick ESP (removable path).
+  Setup prompts and next-steps text follow the user's Dell test checklist
+  (stick in USB-A, ESC at the rabbit splash, shutdown before removal,
+  Works/Fails/Partly report) and his chosen order (audio Steps 1–5 and USB
+  speed check before judging sound/speed) without assuming those external
+  steps are skipped.
+- Shared bridge: `TAB-SHARED` exFAT (default 8 GB) automounted at `/mnt/s26-shared`
+  (systemd automount by label; legacy `S26-SHARED` mounted via probe
+  fallback) and bind-mounted by `s26-probe` into
+  `~/.local/share/waydroid/data/media/0/Tab-Shared` so Android Files/Gallery see
   it; Windows sees a normal drive. Labelled not-private in setup output, the
   partition README, and the first-boot note.
 - Windows NTFS: read-only, explicit action only — `s26-mount-windows-ro` (fallback
@@ -592,7 +760,7 @@ optional `overlay_dir`), `apks/`, `framework/` (saiv.jar, samsungkeystoreutils.j
   at `/mnt/windows-ro`. Never auto-mounted, never written.
 - Boot styles (user pack carries steps): (a) ESC at the hare splash → Boot Menu →
   USB; (b) optional USB-first NVRAM order via MrChromebox Boot Manager (stick in =
-  S26, out = Windows fallthrough; re-add entries there after Windows updates).
+  Tab, out = Windows fallthrough; re-add entries there after Windows updates).
   The stick boots via the removable fallback path regardless of NVRAM.
 - Windows-side prep is the main agent's `DUALOS-WINDOWS-PREP.ps1` (goal files):
   Fast Startup off, optional hibernation off, RTC UTC; run after the audio fix.
@@ -600,19 +768,29 @@ optional `overlay_dir`), `apks/`, `framework/` (saiv.jar, samsungkeystoreutils.j
 
 ### 10.8 LAB_MODE contract
 
-`LAB_MODE=1 OUTPUT=lab` only (build refuses any other combination; ISO named
-`s26-lab-*`). Adds: `lab`/`lab` account with passwordless sudo, `openssh-server`,
-`socat`, `/etc/s26-lab-mode`, `s26-lab-ready.service` (waits for kiosk + Android
-`boot_completed`, forwards guest 5555 → container adb via socat, prints
-`CB3100_READY` to `/dev/ttyS0`), adb TCP props (`persist.adb.tcp.port=5555`) applied
-by firstboot in lab images, and `s26-lab-luks-setup` (ephemeral test volumes:
-Private LUKS with documented lab-only passphrase `lab-test-only`, Open plain).
-User images contain no lab account, no sshd, no passphrase. Lab contract
-(`build/lab/LAB-PLAN.md`): UEFI boot, `console=ttyS0,115200`, `CB3100_READY`,
-sshd 22 lab/lab, Waydroid ≥ 1.6.3, binder, kiosk 1366×768 default (QEMU profile;
-probe falls back to 1366×768 when no EDID is present). Lab LUKS tests: correct
-unlock, wrong-passphrase retry, Open/No-persistence boot without unlock, Private↔Open
-isolation, reboot survival, unlock timing on the Fleex-class QEMU profile.
+`LAB_MODE=1 OUTPUT=lab` only, with `EDITION=private|open` still
+required (build refuses any other combination; ISOs named
+`Tab-Private-lab.iso` / `Tab-Open-lab.iso`). The LAB_MODE contract is
+otherwise unchanged. Adds: `lab`/`lab` account with passwordless
+sudo, `openssh-server`, `socat`, `/etc/s26-lab-mode`,
+`s26-lab-ready.service` (waits for kiosk + Android `boot_completed`,
+forwards guest 5555 → container adb via socat, prints
+`CB3100_READY` to `/dev/ttyS0`), adb TCP props
+(`persist.adb.tcp.port=5555`) applied by firstboot in lab images,
+and `s26-lab-luks-setup` adapted per edition: on a Private lab ISO
+it creates the LUKS test volume (documented lab-only passphrase
+`lab-test-only`); on an Open lab ISO it creates the plain test
+volume; the other edition's mode is refused, mirroring the user
+ISOs. User images contain no lab account, no sshd, no passphrase.
+Lab contract (`build/lab/LAB-PLAN.md`): UEFI boot,
+`console=ttyS0,115200`, `CB3100_READY`, sshd 22 lab/lab, Waydroid
+≥ 1.6.3, binder, kiosk 1366×768 default (QEMU profile; probe falls
+back to 1366×768 when no EDID is present). Per-edition lab proofs:
+Private correct unlock, wrong-passphrase never unlocks / no readable
+fallback, offline unreadability, reboot survival, unlock timing on
+the Fleex-class QEMU profile; Open boots with no prompt; both
+editions pass the same app matrix; Open→Private backup/restore
+migration (and Private→Open with its warning) proven end to end.
 
 ### 10.9 Size budget (planning estimates)
 
@@ -620,9 +798,30 @@ isolation, reboot survival, unlock timing on the Fleex-class QEMU profile.
 |---|---:|---:|
 | Base system (pre-universal estimate) | ~4.9–5.4 GB | ~2.0–2.4 GB |
 | Universal firmware delta | +120–180 MB | +60–90 MB |
-| S26 bundle (741.85 MB APKs + ~110 MB media/jars) | +~850 MB | +~800 MB |
+| Tab bundle (slim set; size lands with harvest — planning figure) | +~850 MB | +~800 MB |
 | **Universal total** | **~5.8–6.3 GB** | **~2.9–3.3 GB** |
 
-Stick space after ISO (~3.3 GB): Private 28 + Open 20 + Shared 8 = 56 GB of the
-64 GB stick, remainder to Private. Real numbers land in the build manifest after
-the first runner build.
+Stick space per edition (64 GB stick): ESP ~0.5 GB + core ISO ~3 GB
++ persistence ~48 GB (nearly all free space) + Shared 8 GB. Both
+editions have the same core size; only stick setup differs. Real
+numbers land in the build manifest after the first runner build.
+
+### 10.10 Update watch (Tab firmware)
+
+- Update source: Galaxy Tab S12 Ultra firmware builds `X946BXXS*`
+  (SM-X946B). Base build for this re-base: `X946BXXS3AZL3`.
+- Samsung OTA cannot reach Intel hardware directly — there is no
+  on-device Samsung update path on this stick. Updates are a
+  **Muse-maintained rebuild watch (weekly)**: watch for new
+  `X946BXXS*` builds, re-harvest the slim set, re-run the lab app
+  matrix and per-edition proofs, and only then deliver a rebuilt ISO
+  pair. The build manifest records `samsung_layer` and
+  `update_watch` lines so any ISO states its base build.
+- Host updates stay on the Debian/WayDroid-ATV channels already in
+  the design (Waydroid OTA for the Android images; Debian security
+  updates via rebuilt ISOs — the live system does not self-update
+  its squashfs).
+- Open TODOs from the re-base, each with a single place to change:
+  Tab device codename (`tab.props`, placeholder `x946b`) and Tab
+  launcher package (`TAB_HOME_PACKAGE` in `/etc/default/s26`) —
+  both confirmed by the coordinator from the harvested firmware.
