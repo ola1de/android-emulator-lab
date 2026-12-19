@@ -300,9 +300,9 @@ echo "== 8. identity props: system + product + vendor =="
 # Identity from harvested Tab firmware (assets/identity.txt), Tab S12 Ultra defaults.
 ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx
 if [ -f assets/identity.txt ]; then
-  v=$(grep '^ro.product.model=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_MODEL=$v
-  v=$(grep '^ro.product.device=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_DEVICE=$v
-  v=$(grep '^ro.product.name=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_NAME=$v
+  v=$(grep -m1 '^ro.product.model=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_MODEL=$v
+  v=$(grep -m1 '^ro.product.device=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_DEVICE=$v
+  v=$(grep -m1 '^ro.product.name=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_NAME=$v
 fi
 echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME"
 export ID_MODEL ID_DEVICE ID_NAME
