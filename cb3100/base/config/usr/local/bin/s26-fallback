@@ -1,0 +1,8 @@
+#!/bin/sh
+# s26-fallback — lightweight labwc desktop (recovery / maintenance session).
+set -eu
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=labwc
+export XDG_SESSION_DESKTOP=labwc
+systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+exec labwc
