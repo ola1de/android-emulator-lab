@@ -1,0 +1,117 @@
+name: cb3100-tab-bundle
+
+# Assemble Tab bundle v2 runner-side (local disk quota binds on the VM)
+# and push 24MB parts to cb3100/bundle-tab/ for the cb3100-lab workflow.
+# Inputs: tab-apks artifact from the harvest run + cb3100/s26-core parts
+# + cb3100/tab-slim-set.json + cb3100/tab-bundle-src/ (saiv jars, scripts).
+# No user accounts/secrets. The bundle sha256 is printed and written to
+# cb3100/bundle-tab/README.md; pass it as tab_bundle_sha256 to cb3100-lab.
+
+on:
+  workflow_dispatch:
+    inputs:
+      harvest_run_id:
+        description: "Run ID holding the tab-apks artifact"
+        type: string
+        default: "50485845072"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          pip install -q pillow
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;37.0.0" >/dev/null
+          echo "AAPT2=$ANDROID_HOME/build-tools/37.0.0/aapt2" >> $GITHUB_ENV
+      - name: Download tab-apks artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tab-apks
+          run-id: ${{ inputs.harvest_run_id }}
+          github-token: ${{ github.token }}
+          path: dl
+      - name: Unpack Tab harvest + s26-core
+        run: |
+          mkdir -p tab s26core
+          unzip -q dl/tab-apks.zip -d tab
+          ls tab
+          cd cb3100/s26-core && sha256sum -c parts.sha256 && cat part-00 part-01 part-02 part-03 part-04 > /tmp/s26-core.zip && cd ../..
+          unzip -q /tmp/s26-core.zip -d s26core || (mkdir -p s26core && tar -xf /tmp/s26-core.zip -C s26core)
+          find s26core -name "*.apk" | head -20
+      - name: Assemble bundle
+        run: |
+          python3 cb3100/tab-bundle-src/make_bundle.py --tab-dir tab --s26core-dir s26core \
+            --slim cb3100/tab-slim-set.json --src cb3100/tab-bundle-src --out bundle
+          python3 cb3100/tab-bundle-src/gen-bootanim-tab.py bundle/media bundle/media/bootanimation.zip
+          python3 cb3100/base/config/usr/local/bin/s26-stage-overlay --bundle bundle --check | tail -3
+      - name: Zip, hash, split
+        run: |
+          cd bundle && zip -qr ../tab-bundle-v2.zip . && cd ..
+          SHA=$(sha256sum tab-bundle-v2.zip | cut -d' ' -f1)
+          echo "BUNDLE_SHA256=$SHA" | tee bundle-sha.txt
+          echo "BUNDLE_SHA256=$SHA" >> $GITHUB_ENV
+          mkdir -p parts && split -b 24M -d -a 2 tab-bundle-v2.zip parts/part-
+          (cd parts && sha256sum part-* > parts.sha256)
+          cat > parts/README.md <<EOF
+          # Tab asset bundle v2 (cb3100)
+          tab-bundle-v2.zip split into 24MB parts for Contents-API transport.
+          Reassemble: cat part-* > tab-bundle-v2.zip (list parts explicitly, exclude parts.sha256)
+          Verify: sha256 = $SHA
+          Per-part hashes: parts.sha256
+          Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
+          Lab dispatch: tab_bundle_sha256 = $SHA
+          EOF
+          ls -lh parts/
+      - name: Push parts to cb3100/bundle-tab
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYEOF'
+          import base64, json, os, urllib.request, urllib.error
+          from pathlib import Path
+          TOK = os.environ["GH_TOKEN"]; REPO = "ola1de/android-emulator-lab"
+          def api(method, path, body=None):
+              req = urllib.request.Request(f"https://api.github.com{path}", method=method,
+                  data=json.dumps(body).encode() if body else None,
+                  headers={"Authorization": f"Bearer {TOK}", "Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json", "User-Agent": "cb3100-bundle"})
+              try:
+                  with urllib.request.urlopen(req) as r: return r.status, json.loads(r.read() or b"{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, json.loads(e.read() or b"{}")
+          def put(local, repo_path):
+              s, r = api("GET", f"/repos/{REPO}/contents/{repo_path}?ref=main")
+              body = {"message": f"cb3100 bundle-tab {Path(local).name}", "branch": "main",
+                      "content": base64.b64encode(Path(local).read_bytes()).decode()}
+              if s == 200 and isinstance(r, dict) and r.get("sha"): body["sha"] = r["sha"]
+              s, r = api("PUT", f"/repos/{REPO}/contents/{repo_path}", body)
+              print(repo_path, s); assert s in (200, 201), r
+          parts = sorted(Path("parts").glob("part-*"))
+          for p in parts: put(p, f"cb3100/bundle-tab/{p.name}")
+          put("parts/parts.sha256", "cb3100/bundle-tab/parts.sha256")
+          # remove stale parts from any previous bundle
+          s, r = api("GET", f"/repos/{REPO}/contents/cb3100/bundle-tab?ref=main")
+          keep = {p.name for p in parts} | {"parts.sha256", "README.md"}
+          if isinstance(r, list):
+              for x in r:
+                  if x["name"] not in keep:
+                      s2, _ = api("DELETE", f"/repos/{REPO}/contents/cb3100/bundle-tab/{x['name']}",
+                                  {"message": "cb3100 bundle-tab prune stale", "branch": "main", "sha": x["sha"]})
+                      print("prune", x["name"], s2)
+          put("parts/README.md", "cb3100/bundle-tab/README.md")
+          PYEOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tab-bundle-v2
+          path: |
+            tab-bundle-v2.zip
+            bundle-sha.txt
+          retention-days: 30
