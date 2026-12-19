@@ -1,5 +1,5 @@
 #!/bin/sh
-# s26-provision — S26 app/media provisioning inside a running Waydroid
+# s26-provision — Tab app/media provisioning inside a running Waydroid
 # session. Called by s26-firstboot after sys.boot_completed=1.
 #
 #  - U-placement APKs from the bundle placement.json are installed with
@@ -7,7 +7,13 @@
 #    Every app gets an INSTALL OK / INSTALL FAIL line in
 #    /var/log/s26-provision.log, copied to /var/lib/s26/provision.log
 #    (persisted) so verdicts survive reboot.
-#  - One UI Home is set as the HOME activity when present.
+#  - The Tab launcher is set as HOME: placement.json row flagged
+#    "home": true wins; else TAB_HOME_PACKAGE (etc/default/s26);
+#    else com.sec.android.app.launcher. No S26 launcher is hardcoded.
+#  - DeX-style windows, best-effort: freeform/multi-window Android
+#    settings are enabled (real Samsung DeX needs Samsung framework
+#    pieces absent in WayDroid-ATV and is NOT faked; lab verifies).
+#  - Tablet density 160 (smallest-width >= 600dp at 1366x768).
 #  - Wallpaper and ringtone are set best-effort.
 #  - Slow-stick tier: animation scales 0.5, no aggressive pre-compile.
 #  - Software-render / slow-stick notes are pushed to /sdcard/Download
@@ -15,7 +21,12 @@
 # No accounts are signed in here, ever.
 set -u
 
-BUNDLE="${S26_BUNDLE:-/usr/share/s26/bundle}"
+# Defaults (TAB_HOME_PACKAGE etc.) come from /etc/default/s26.
+if [ -f /etc/default/s26 ]; then
+    # shellcheck disable=SC1091
+    . /etc/default/s26
+fi
+BUNDLE="${TAB_BUNDLE:-${S26_BUNDLE:-/usr/share/s26/bundle}}"
 LOG=/var/log/s26-provision.log
 PLOG=/var/lib/s26/provision.log
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
@@ -30,7 +41,19 @@ if [ -f /run/s26/env ]; then
     TIER="${S26_SPEED_TIER:-unknown}"
     RENDER="${S26_RENDER_MODE:-accelerated}"
 fi
-echo "speed_tier=$TIER render_mode=$RENDER"
+# Edition (private|open): tab.version on the kernel command line is
+# authoritative (legacy s26.version still accepted); /run/s26/env
+# (probe) and the baked edition file are fallbacks. The edition note
+# below is driven by this value.
+EDITION="${S26_EDITION:-}"
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        tab.version=private|s26.version=private) EDITION=private ;;
+        tab.version=open|s26.version=open)       EDITION=open ;;
+    esac
+done
+[ -n "$EDITION" ] || EDITION=$(cat /usr/share/s26/edition 2>/dev/null || echo unknown)
+echo "speed_tier=$TIER render_mode=$RENDER edition=$EDITION"
 
 # --- U-placement installs -------------------------------------------------
 if [ -f "$BUNDLE/placement.json" ]; then
@@ -68,12 +91,53 @@ else
 fi
 
 # --- HOME activity ---------------------------------------------------------
-if waydroid shell pm list packages 2>/dev/null | grep -q com.sec.android.app.launcher; then
-    waydroid shell cmd package set-home-activity com.sec.android.app.launcher/.activities.LauncherActivity 2>/dev/null || \
-    waydroid shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity 2>/dev/null || \
-    echo "set-home-activity failed (launcher present; lab to verify activity name)"
-    echo "home activity set attempt done"
+# Package resolution order: placement.json "home": true row, then
+# TAB_HOME_PACKAGE, then the Samsung launcher default. The HOME role
+# is set via the role manager first (package-level, no activity name
+# needed), then via a resolved HOME component.
+HOME_PKG=""
+if [ -f "$BUNDLE/placement.json" ]; then
+    HOME_PKG=$(python3 - "$BUNDLE/placement.json" <<'PYEOF' 2>/dev/null || true
+import json, sys
+data = json.load(open(sys.argv[1]))
+for a in data.get("apps", []):
+    if a.get("home") is True and a.get("package"):
+        print(a["package"]); break
+PYEOF
+)
 fi
+[ -n "$HOME_PKG" ] || HOME_PKG="${TAB_HOME_PACKAGE:-com.sec.android.app.launcher}"
+echo "home package candidate: $HOME_PKG"
+if waydroid shell pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
+    if waydroid shell cmd role add-role-holder android.app.role.HOME "$HOME_PKG" 2>/dev/null; then
+        echo "HOME role set to $HOME_PKG (role manager)"
+    else
+        HOME_COMP=$(waydroid shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME "$HOME_PKG" 2>/dev/null | tail -1 | tr -d '\r')
+        case "$HOME_COMP" in
+            */*) waydroid shell cmd package set-home-activity "$HOME_COMP" 2>/dev/null && echo "home activity set: $HOME_COMP" || echo "set-home-activity failed for $HOME_COMP (lab to verify)" ;;
+            *) echo "could not resolve HOME activity for $HOME_PKG (lab to verify launcher package/activity)" ;;
+        esac
+    fi
+else
+    echo "home package $HOME_PKG not installed; HOME left as-is"
+fi
+
+# --- Tablet density + DeX-style windows (best-effort) ----------------------
+# 160 dpi: 1366x768 -> smallest-width 768dp = tablet layouts in Tab
+# apps (240 dpi would give 512dp = phone layouts). tab.props sets
+# ro.sf.lcd_density=160; wm density re-asserts it at runtime.
+waydroid shell wm density 160 2>/dev/null && echo "density set to 160 (tablet smallest-width)" || echo "wm density failed (lab to verify tablet layout)"
+# Freeform/multi-window: Samsung DeX proper depends on Samsung
+# framework services that do not exist in WayDroid-ATV — not faked.
+# These AOSP settings enable resizable freeform windows where the
+# image supports them; every line is best-effort and lab-verified.
+waydroid shell settings put global enable_freeform_support 1 2>/dev/null || true
+waydroid shell settings put global force_resizable_activities 1 2>/dev/null || true
+waydroid shell settings put global enable_non_resizable_multi_window 1 2>/dev/null || true
+echo "freeform settings applied (best-effort; DeX behaviour lab-verified-or-not)"
+# S Pen: no S Pen hardware on this PC class — mouse/touchpad only.
+# Samsung Notes and other Tab apps receive pointer input; pen-only
+# features stay unavailable and are not emulated.
 
 # --- Wallpaper + ringtone (best-effort) ------------------------------------
 WALLPAPER=""
@@ -81,8 +145,8 @@ if [ -d "$BUNDLE/media/wallpapers" ]; then
     WALLPAPER=$(find "$BUNDLE/media/wallpapers" -type f | sort | head -1)
 fi
 if [ -n "$WALLPAPER" ] && [ -f "$WALLPAPER" ]; then
-    adb push "$WALLPAPER" /sdcard/Download/s26-wallpaper.webp >/dev/null 2>&1 || true
-    waydroid shell cmd wallpaper set /sdcard/Download/s26-wallpaper.webp 2>/dev/null || \
+    adb push "$WALLPAPER" /sdcard/Download/tab-wallpaper.webp >/dev/null 2>&1 || true
+    waydroid shell cmd wallpaper set /sdcard/Download/tab-wallpaper.webp 2>/dev/null || \
         echo "wallpaper cmd unavailable; file left in Download for manual set"
 fi
 waydroid shell settings put system ringtone "content://media/internal/audio/media?title=Over%20the%20Horizon" 2>/dev/null || true
@@ -99,20 +163,35 @@ fi
 
 # --- Honest-tier notes into Android storage --------------------------------
 if [ "$RENDER" = "software" ] && [ -f /usr/share/s26/notes/safe-graphics.txt ]; then
-    adb push /usr/share/s26/notes/safe-graphics.txt /sdcard/Download/S26-SAFE-GRAPHICS.txt >/dev/null 2>&1 || true
-    echo "software-render note pushed to Download/S26-SAFE-GRAPHICS.txt"
+    adb push /usr/share/s26/notes/safe-graphics.txt /sdcard/Download/TAB-SAFE-GRAPHICS.txt >/dev/null 2>&1 || true
+    echo "software-render note pushed to Download/TAB-SAFE-GRAPHICS.txt"
 fi
 if [ "$TIER" = "slow" ] && [ -f /usr/share/s26/notes/slow-stick.txt ] && [ ! -f /var/lib/s26/slow-note-shown ]; then
-    adb push /usr/share/s26/notes/slow-stick.txt /sdcard/Download/S26-SLOW-STICK.txt >/dev/null 2>&1 || true
+    adb push /usr/share/s26/notes/slow-stick.txt /sdcard/Download/TAB-SLOW-STICK.txt >/dev/null 2>&1 || true
     touch /var/lib/s26/slow-note-shown 2>/dev/null || true
-    echo "slow-stick note pushed once to Download/S26-SLOW-STICK.txt"
+    echo "slow-stick note pushed once to Download/TAB-SLOW-STICK.txt"
+fi
+
+# Edition note, once per edition (marker is per-edition so a backup
+# restored from the other edition still shows THIS edition's note:
+# Open warns test-accounts-only / readable by anyone with the stick;
+# Private covers passphrase + recovery passphrase).
+case "$EDITION" in
+    private) NOTE_SRC=/usr/share/s26/notes/edition-private.txt; NOTE_DST=/sdcard/Download/TAB-PRIVATE.txt ;;
+    open)    NOTE_SRC=/usr/share/s26/notes/edition-open.txt;    NOTE_DST=/sdcard/Download/TAB-OPEN.txt ;;
+    *)       NOTE_SRC=""; NOTE_DST="" ;;
+esac
+if [ -n "$NOTE_SRC" ] && [ -f "$NOTE_SRC" ] && [ ! -f "/var/lib/s26/edition-note-${EDITION}-shown" ]; then
+    adb push "$NOTE_SRC" "$NOTE_DST" >/dev/null 2>&1 || true
+    touch "/var/lib/s26/edition-note-${EDITION}-shown" 2>/dev/null || true
+    echo "edition note pushed once to $NOTE_DST (edition=$EDITION)"
 fi
 
 # Dual-OS / shared-area note, once (Windows internal, shared not private).
 if [ -f /usr/share/s26/notes/dual-os.txt ] && [ ! -f /var/lib/s26/dual-os-note-shown ]; then
-    adb push /usr/share/s26/notes/dual-os.txt /sdcard/Download/S26-AND-WINDOWS.txt >/dev/null 2>&1 || true
+    adb push /usr/share/s26/notes/dual-os.txt /sdcard/Download/TAB-AND-WINDOWS.txt >/dev/null 2>&1 || true
     touch /var/lib/s26/dual-os-note-shown 2>/dev/null || true
-    echo "dual-os note pushed once to Download/S26-AND-WINDOWS.txt"
+    echo "dual-os note pushed once to Download/TAB-AND-WINDOWS.txt"
 fi
 
 # Persist a copy of the verdict log.
