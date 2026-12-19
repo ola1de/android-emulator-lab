@@ -118,8 +118,8 @@ img=Image.open('assets/media/wallpapers/wallpaper_001.webp').convert('RGB')
 img.save('assets/media/wallpapers/default_wallpaper.png','PNG')
 print("default_wallpaper.png written", img.size)
 PY
-dbgP "mkdir /media/wallpapers"; dbgP "ea_set -f $WORKABS/ctx/system_file /media/wallpapers security.selinux"
-putP assets/media/wallpapers/default_wallpaper.png "/media/wallpapers/default_wallpaper.png"
+# (PNG ships in the pack / test assets and is pushed via adb at setup;
+#  no product copy needed.)
 
 echo "== 7. Samsung framework graft (system) =="
 # samsung-framework.jar must be the FILTERED build (Samsung-only classes;
