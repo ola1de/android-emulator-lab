@@ -1,0 +1,59 @@
+#!/bin/sh
+# s26-session — runs inside cage. Brings up audio, Waydroid, then shows the
+# Android UI fullscreen. If Waydroid fails repeatedly, drops to the fallback
+# desktop instead of looping forever on a black screen.
+set -u
+
+LOG="${XDG_RUNTIME_DIR:-/tmp}/s26-session.log"
+exec >>"$LOG" 2>&1
+echo "=== s26-session $(date -Is) ==="
+
+# Honest-tier banner: say plainly on the console when this PC is in a
+# slower tier, instead of letting the user guess why it lags.
+if [ -f /run/s26/software-render ]; then
+    echo "S26: software rendering on this PC (no usable GPU acceleration). See Download/S26-SAFE-GRAPHICS.txt inside S26." > /dev/console 2>/dev/null || true
+fi
+if [ -f /run/s26/slow-stick ]; then
+    echo "S26: this USB stick measured slow; settings adjusted. See Download/S26-SLOW-STICK.txt inside S26." > /dev/console 2>/dev/null || true
+fi
+
+# PipeWire/WirePlumber are socket-activated user services; start them now so
+# Android audio has a host sink ready.
+systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+
+# First-boot provisioning (idempotent; fast no-op after first run).
+/usr/local/bin/s26-firstboot || echo "s26-firstboot reported problems (continuing)"
+
+# Ensure the container service is up.
+if ! systemctl is-active --quiet waydroid-container.service; then
+    sudo -n systemctl start waydroid-container.service 2>/dev/null || \
+        systemctl start waydroid-container.service 2>/dev/null || true
+fi
+
+attempt=0
+while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1))
+    echo "waydroid session start (attempt $attempt)"
+    if waydroid session start; then
+        # Fullscreen takeover: show-full-ui presents the Android UI as the
+        # single cage client.
+        if waydroid show-full-ui; then
+            echo "Android UI exited cleanly"
+            exit 0
+        fi
+        echo "show-full-ui exited nonzero"
+    fi
+    waydroid session stop 2>/dev/null || true
+    sleep 3
+done
+
+echo "Waydroid failed 3 times — falling back to labwc desktop"
+# cage is our parent compositor; replace this session with the fallback by
+# asking greetd to restart into desktop mode via a flag file honoured by
+# s26-kiosk on next start, then exit cage.
+mkdir -p "${XDG_RUNTIME_DIR:-/tmp}"
+touch "${XDG_RUNTIME_DIR:-/tmp}/s26-want-desktop"
+# Best effort: start labwc nested is not possible under cage; exit and let
+# the user pick the GRUB fallback entry, with a clear console message.
+echo "S26: Android failed to start. Reboot and choose 'S26 fallback desktop' in the boot menu, or press Ctrl+Alt+F2 and run: s26-fallback" > /dev/console 2>/dev/null || true
+exit 1
