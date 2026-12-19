@@ -1,0 +1,14 @@
+# greetd — S26 kiosk autologin.
+# initial_session runs once at boot (autologin). If the kiosk exits, greetd
+# falls back to default_session (agreety text greeter) so the user is never
+# locked out of a login prompt.
+[terminal]
+vt = 1
+
+[initial_session]
+command = "/usr/local/bin/s26-kiosk"
+user = "s26"
+
+[default_session]
+command = "agreety --cmd /usr/local/bin/s26-kiosk"
+user = "greeter"
