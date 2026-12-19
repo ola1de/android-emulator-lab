@@ -1,5 +1,5 @@
 [Unit]
-Description=S26 lab readiness marker (LAB_MODE images only)
+Description=Tab lab readiness marker (LAB_MODE images only)
 After=greetd.service waydroid-container.service
 # Enabled only by the LAB_MODE build hook; never present in user images.
 ConditionPathExists=/etc/s26-lab-mode
