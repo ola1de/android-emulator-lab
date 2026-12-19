@@ -182,6 +182,18 @@ if overlap:
     print("UNFILTERED samsung-framework.jar detected, sample:", sorted(overlap)[:5]); sys.exit(1)
 PYEOF
 for j in assets/framework/*.jar; do putS "$j" "/system/framework/$(basename "$j")"; done
+# Stub-patched stock jars: Samsung apps reference Samsung-added members on
+# stock classes (e.g. Configuration.semDisplayDeviceType) that the filtered
+# Samsung jar cannot provide (duplicate classes stripped). patched-framework/
+# holds stock jars with stub fields/methods for every missing member
+# (stubwork analysis; run32 launcher NoSuchFieldError root cause). Framework
+# jars are not APK-signed; odrefresh recompiles the boot image on first boot.
+if [ -d patched-framework ]; then
+  for j in patched-framework/*.jar; do
+    putS "$j" "/system/framework/$(basename "$j")"
+    echo "stub-patched stock jar: $(basename "$j")"
+  done
+fi
 for x in assets/permissions/*.xml; do putS "$x" "/system/etc/permissions/$(basename "$x")"; done
 # Priv-app allowlists are partition-scoped: product priv-apps need their
 # allowlist entries in /product/etc/permissions (run24 fatal: 385 missing
