@@ -1,4 +1,4 @@
-# Research notes — Fleex S26 base image
+# Research notes — Fleex Tab base image
 
 Research date: 19 Dec 2026. All URLs below were fetched/searched live on that date.
 Nothing here claims hardware works on Fleex.
@@ -67,7 +67,7 @@ Nothing here claims hardware works on Fleex.
   certification: register the device `android_id` at `google.com/android/uncertified`
   (Waydroid docs; wait 10–20 min). FOSS channel currently publishes no build ("No images
   found"). Source: `https://www.techlila.com/waydroid/`, `https://tech-insider.org/waydroid-setup-linux-steam-deck-2026/`.
-- Decision: VANILLA. S26 apps don't need Play services; smaller; user may add Google later
+- Decision: VANILLA. Tab apps don't need Play services; smaller; user may add Google later
   himself. Script switch: `WAYDROID_SYSTEM_TYPE=GAPPS` (requires data wipe to switch).
 
 ## 4. Debian host
@@ -136,7 +136,7 @@ Nothing here claims hardware works on Fleex.
   with `AttrPressureRange`/`AttrResolutionHint`
   (`https://forum.chrultrabook.com/t/speaker-and-touchpad-support-up-and-running-on-acer-514-rorick/8616`).
 
-## 7. S26 props / Play Integrity
+## 7. Tab props / Play Integrity
 
 - Waydroid props live in `/var/lib/waydroid/waydroid.cfg` `[properties]` +
   `waydroid_base.prop`; apply with `waydroid upgrade --offline`
@@ -146,8 +146,10 @@ Nothing here claims hardware works on Fleex.
   bootloader + certified image) — impossible in a container; spoofed fingerprints get banned
   for spoofing (`https://www.itechguides.com/can-a-custom-fingerprint-or-build-prop-make-play-integrity-pass-what-still-works-in-2026/`,
   `https://xdaforums.com/t/module-play-integrity-fix.4607985/page-222`).
-- Decision: cosmetic subset only (brand/manufacturer/model/name/device = samsung/SM-S942B/
-  s26x); never touch fingerprint family (WayDroid-ATV's Pixel Tablet spoof keeps Google
+- Decision: cosmetic subset only (brand/manufacturer/model/name/device = samsung/SM-X946B/
+  x946b placeholder — coordinator confirms the Tab codename from the harvested
+  build.prop; `tab.props` is the single place to change it); never touch
+  fingerprint family (WayDroid-ATV's Pixel Tablet spoof keeps Google
   sign-in working). Banking/Wallet apps won't pass — stated plainly to user.
 
 ## 8. Build system
@@ -172,7 +174,7 @@ Nothing here claims hardware works on Fleex.
 
 1. **Lab proof pending for everything Fleex-specific** (audio paths, hwdb on 6.12, suspend,
    backlight/battery passthrough, touchpad). No hardware claim is made in this deliverable.
-2. ARM translation quality for the ten S26 APKs on A16-QPR2/20260717 — coordinator lab-tests
+2. ARM translation quality for the Tab slim-set APKs on A16-QPR2/20260717 — coordinator lab-tests
    first; A15 fallback track is wired in the script if SDK 36 breaks an APK.
 3. `waydroid init` inside live-build chroot (no binder in chroot): init should only write
    config + consume pre-seeded images; build asserts `waydroid.cfg` exists and defers
@@ -201,10 +203,11 @@ Nothing here claims hardware works on Fleex.
   https://liveng.readthedocs.io/en/latest/persistence.html and
   https://codeberg.org/lgrn/live-build (tailored persistence.conf + LUKS walkthrough).
 - **Volume selection**: live-boot `persistence-label=LABEL` selects which labelled
-  volume to use — Private `s26priv` vs Open `s26open`, both with
-  `persistence-media=removable-usb`. `persistence-label` is documented in trixie's
-  live-boot(7); the lab still verifies behaviour on first boot (wrong-volume
-  mounting = pivot trigger, DESIGN §10.3).
+  volume to use — Private edition `tabpriv`, Open edition `tabopen`, both with
+  `persistence-media=removable-usb`. Since the 08:28 two-edition pivot each ISO
+  carries only its own edition's label/params and setup leaves exactly one
+  persistence partition, so selection can no longer pick a "wrong" co-resident
+  volume; the lab still verifies label behaviour on first boot (DESIGN §10.3).
 - **Waydroid GPU selection**: `tools/helpers/gpu.py` `getDriNode()` scans
   `/dev/dri/renderD*`, reads the kernel driver from sysfs, skips the proprietary
   `nvidia` driver; explicit override is `[waydroid] drm_device` in
@@ -228,10 +231,102 @@ Nothing here claims hardware works on Fleex.
   volumes left by Windows Fast Startup; `s26-mount-windows-ro` refuses those.
   ntfs-3g likewise refuses rw mounts of hibernated volumes; we mount `ro` only.
 - **RTC dual-boot**: Linux standard is RTC=UTC; Windows defaults to local time
-  unless `RealTimeIsUniversal=1`. S26 sets UTC and cannot read the Windows
+  unless `RealTimeIsUniversal=1`. Tab sets UTC and cannot read the Windows
   registry reliably from Linux, so verification stays a Windows-side prep step
   (`DUALOS-WINDOWS-PREP.ps1`, main agent's file in goal files).
 - **USB flash random-write reality** (tier thresholds): typical flash drives
   0.5–2 MB/s random 4K write vs SSD 30–80 MB/s (spec sources:
   https://selfhosting.sh/hardware/usb-boot-home-server/). Slow tier threshold
   (< 3 MB/s small-file) sits just above the typical flash range.
+
+## 12. Two ISO editions (pivot 19 Dec 2026 08:28 WAT; Open first 08:29)
+
+- The 07:39 design (Private 28 GB + Open 20 GB partitions on one
+  stick, dual-entry GRUB with a `grubenv` default on the shared area) is
+  retired. The user corrected "both" to mean two ISO versions he
+  installs whichever he wants, one edition per stick, then chose
+  Open as the first deliverable for the Dell test (test accounts
+  only), switching to Private afterwards. Spec:
+  `Tab-Universal-USB-Spec-19Dec2026.md` (supersedes the S26 spec);
+  checklist: `Dell3100-Open-ISO-Live-Test-Checklist.md` (goal files).
+- Build: `EDITION=private|open` is required with no default (the
+  editions differ in encryption; a silent guess would be a safety
+  bug). Outputs `Tab-Private.iso` / `Tab-Open.iso` (lab:
+  `Tab-Private-lab.iso` / `Tab-Open-lab.iso`), ISO volume labels
+  `TAB-PRIVATE` / `TAB-OPEN`, per-edition GRUB files selected at
+  build, edition baked to `/usr/share/s26/edition` and recorded in
+  the manifest. `--check` fails on any cross-edition GRUB
+  contamination and on encryption params in the Open edition.
+- Stick setup is per edition: edition read from the stick's ISO
+  label (mismatch refused), one persistence partition using nearly
+  all free space (~48 GB on 64 GB) + 8 GB shared, persistence always
+  recreated cleanly (old `tabpriv`/`tabopen`/LUKS partitions removed,
+  typed `ERASE` confirmation), keep-shared-files asked only when a
+  `TAB-SHARED` partition is still present (dd/Rufus ISO rewrites
+  replace the partition table — copy shared files off first).
+  Private setup refuses to finish until both LUKS slots verify and
+  the recovery passphrase is typed back correctly.
+- Migration is a required proof, not an afterthought: the backup
+  tar is edition-agnostic content; Open→Private restore encrypts at
+  rest, Private→Open restore demands an explicit `MAKE-OPEN`
+  confirmation. Per-edition first-boot note markers ensure the
+  target edition's note shows once after a migration restore.
+- Lab: `s26-lab-luks-setup` follows the lab ISO's edition (Private
+  lab ISO → LUKS test volume; Open lab ISO → plain) and refuses the
+  other edition's mode; cross-edition behaviour is proven via the
+  migration test instead. LAB_MODE contract (lab/lab, sshd,
+  CB3100_READY) unchanged.
+- Unchanged by the pivot: DKMS `binder_linux` route for Debian 6.12
+  (no `CONFIG_ANDROID_BINDERFS`), per-PC probe/benchmark, shared
+  mount, Windows-internal-untouched rule. The user's sequence
+  (audio Steps 1–5 → USB speed check → Open test) stays external;
+  setup prompts and first-boot notes reference it without assuming
+  it was skipped.
+
+## 13. Tab re-base — Route A (19 Dec 2026 08:35 WAT)
+
+- User split: S26 software for the A56; Tab software for his PCs. The
+  Dell stick was re-based from S26 phone software to Galaxy Tab S12
+  Ultra software (SM-X946B, firmware X946BXXS3AZL3, One UI 9 /
+  Android 17). Spec: `Tab-Universal-USB-Spec-19Dec2026.md`. Host
+  design unchanged (Debian 13, WayDroid-ATV A16-QPR2 VANILLA,
+  two editions, universal boot/firmware, tailored persistence,
+  per-PC profiles, speed tiers, dual-OS, DKMS binder, LAB_MODE).
+- Renames: `Tab-Private.iso`/`Tab-Open.iso` (lab:
+  `Tab-Private-lab.iso`/`Tab-Open-lab.iso`), volumes
+  `TAB-PRIVATE`/`TAB-OPEN`, persistence labels `tabpriv`/`tabopen`,
+  GRUB titles "Tab Private (kiosk)" / "Tab Open (kiosk, no
+  password)", hostname `tab-universal`, kernel param
+  `tab.version=private|open` (readers still accept legacy
+  `s26.version`), shared bridge `TAB-SHARED` (Android folder
+  `Tab-Shared`), first-boot notes `Download/TAB-*.txt`.
+- Identity: `tab.props` — samsung/SM-X946B, codename placeholder
+  `x946b` (TODO: coordinator confirms from harvested build.prop;
+  single place to change). Density 160 for tablet smallest-width.
+  No fingerprint/Play Integrity spoofing (unchanged).
+- Bundle interface: `ASSET_BUNDLE` (+ `_URL`/`_SHA256`) with
+  `S26_ASSET_BUNDLE*` fallbacks; layout unchanged (`placement.json`
+  P/S/U). HOME package: placement `"home": true` row, else
+  `TAB_HOME_PACKAGE` (default `com.sec.android.app.launcher`;
+  coordinator confirms). Boot animation: bundle
+  `media/bootanimation.zip` (Tab 1366×768) → staged to
+  `overlay/system/media/bootanimation.zip` (verified in
+  `s26-stage-overlay`).
+- DeX/S Pen honesty: host multi-window stays off (cage kiosk);
+  freeform Android settings enabled best-effort in provisioning;
+  Samsung DeX proper needs Samsung framework pieces absent in
+  WayDroid-ATV and is not faked. No S Pen hardware — mouse/touchpad
+  only; edition notes state this. No dialer/SMS (Tab has none).
+- Update watch: Tab firmware builds `X946BXXS*` (SM-X946B),
+  Muse-maintained weekly rebuild watch; Samsung OTA cannot reach
+  Intel directly (DESIGN §10.10). Manifest records both lines.
+- Legacy handling: make-stick refuses old S26 edition ISOs with
+  rewrite guidance, recognises `s26priv`/`s26open`/`S26-SHARED`
+  partitions for clean recreation/keep-shared (label updated to
+  `TAB-SHARED` when kept); backup helper reads legacy volumes and
+  legacy `s26-persistence-*.tar` backups, restore targets must be
+  `tabpriv`/`tabopen`. Internal `s26-*` names and live user `s26`
+  retained deliberately (churn avoidance).
+- Still to prove in lab (no hardware claims): Tab app matrix,
+  tablet layouts at density 160, freeform/DeX-style windows,
+  per-edition proofs, Open→Private migration — same gates as §12.
