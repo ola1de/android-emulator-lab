@@ -1,0 +1,30 @@
+# Tab identity props — cosmetic subset ONLY (Galaxy Tab S12 Ultra).
+# Applied to /var/lib/waydroid/waydroid.cfg [properties] by s26-firstboot.
+# The fingerprint family (ro.build.fingerprint etc.) is deliberately NOT
+# touched: WayDroid-ATV spoofs a Pixel Tablet fingerprint so Google
+# sign-in works without Play certification, and prop spoofing cannot pass
+# Play Integrity hardware attestation anyway. See DESIGN.md §6.
+# Firmware base: SM-X946B, build X946BXXS3AZL3 (One UI 9 / Android 17).
+# TODO(coordinator): confirm the Tab device codename from the harvested
+# Tab build.prop (ro.product.device) and replace the x946b placeholder
+# below — this file is the single place that carries it.
+ro.product.brand=samsung
+ro.product.manufacturer=samsung
+ro.product.model=SM-X946B
+ro.product.name=x946b
+ro.product.device=x946b
+ro.build.product=x946b
+# Tablet layout: 160 dpi puts the 1366x768 panel at smallest-width
+# 768dp (>= 600dp = tablet UI); at 240 dpi it would be 512dp and Tab
+# apps would fall back to phone layouts. s26-provision also applies
+# `wm density 160` best-effort. Lab to verify per-app behaviour.
+ro.sf.lcd_density=160
+# Fullscreen kiosk takeover: cage shows one fullscreen client, so
+# Waydroid host multi-window stays off. DeX-style resizable windows
+# are enabled inside Android instead (freeform settings in
+# s26-provision, best-effort, lab-verified-or-not; real Samsung DeX
+# needs Samsung framework pieces that do not exist in WayDroid-ATV
+# and are not faked). See DESIGN.md §6.
+persist.waydroid.multi_windows=false
+# Fake battery is handled by the image; keep host volume sync behaviour.
+persist.waydroid.reverse_portal=false
