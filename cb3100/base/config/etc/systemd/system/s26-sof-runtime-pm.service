@@ -1,0 +1,13 @@
+[Unit]
+Description=S26 Fleex SOF runtime-PM fix (sof-glkda7219max)
+After=sound.target systemd-udev-settle.service
+Before=greetd.service display-manager.service
+Wants=sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/s26-sof-runtime-pm
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
