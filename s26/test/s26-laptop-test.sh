@@ -10,6 +10,8 @@ ADB=$ANDROID_HOME/platform-tools/adb
 "$EMU" -avd s26 -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -wipe-data -show-kernel -memory 4096 -cores 4 > "$SHOTS/emulator.log" 2>&1 &
 EMU_PID=$!
 timeout 180 "$ADB" wait-for-device || echo "wait-for-device TIMEOUT" >> "$LOG"
+"$ADB" logcat -b main,system,crash -v threadtime > "$SHOTS/logcat-live.txt" 2>/dev/null &
+LOGCAT_PID=$!
 "$ADB" devices >> "$LOG" 2>&1 || true
 tail -n 60 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
 for i in $(seq 1 60); do
@@ -25,7 +27,9 @@ shot 00-first-screen
 if [ "$B" != "1" ]; then
   echo "BOOT FAILED - dumping diagnostics" >> "$LOG"
   "$ADB" shell getprop >> "$LOG" 2>&1 || true
-  "$ADB" logcat -d -t 400 > "$SHOTS/boot-logcat.txt" 2>/dev/null || true
+  "$ADB" logcat -d -b main,system,crash -v threadtime > "$SHOTS/boot-logcat.txt" 2>/dev/null || true
+  "$ADB" shell "ls /data/tombstones/ 2>/dev/null; cat /data/tombstones/tombstone_00 2>/dev/null | head -100" > "$SHOTS/tombstones.txt" 2>/dev/null || true
+  kill $LOGCAT_PID 2>/dev/null || true
   "$ADB" shell dmesg > "$SHOTS/boot-dmesg.txt" 2>/dev/null || true
   tail -n 300 "$SHOTS/emulator.log" >> "$LOG" 2>/dev/null || true
   "$ADB" emu kill 2>/dev/null || kill $EMU_PID 2>/dev/null || true
