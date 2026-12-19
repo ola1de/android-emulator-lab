@@ -1042,7 +1042,7 @@ run_build() {
     # exist verbatim in the ISO (prefix grep passed wrongly before: it
     # matched vmlinuz-<ver> while grub.cfg asked for /live/vmlinuz).
     local iso_listing grub_refs ref
-    iso_listing=$(xorriso -indev "$iso" -find /live 2>/dev/null || true)
+    iso_listing=$(xorriso -indev "$iso" -find /live 2>/dev/null | tr -d "'" || true)
     local tmp_cfg; tmp_cfg=$(mktemp)
     xorriso -indev "$iso" -osirrox on -extract /boot/grub/grub.cfg "$tmp_cfg" >/dev/null 2>&1 || die "ISO kernel gate: cannot extract /boot/grub/grub.cfg from ISO"
     grub_refs=$(grep -oE '/live/[A-Za-z0-9._+-]+' "$tmp_cfg" | sort -u) || die "ISO kernel gate: no /live refs parsed from grub.cfg"
