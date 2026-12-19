@@ -1,0 +1,202 @@
+name: cb3100-lab
+
+# Dell Chromebook 3100 (cb3100) S26 lab: boot a Debian live image in QEMU/KVM
+# to a Wayland kiosk running Waydroid Android fullscreen, then per-Samsung-app
+# first-screen/crash screenshots.
+#
+# Namespace: this workflow owns cb3100/ paths only. It never touches the PC
+# builder's s26/ paths or the s26-laptop-test workflow in this repo.
+# No real user accounts, no credentials in this file. Public repo only.
+#
+# Image sources (full mode, first match wins):
+#   1. image_url input        — direct download (iso/qcow2/raw, .gz/.xz ok)
+#   2. image_artifact input   — artifact name from image_run_id
+#   3. cb3100/base/build-image.sh in repo — built here with the Waydroid OTA
+#      inputs below; must leave its image under cb3100/base/out/
+# Smoke mode ignores all three and boots a stock Debian live ISO, proving
+# the harness itself (QEMU + KVM + screendump) works end to end.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = stock Debian live ISO harness proof; full = cb3100 image + Waydroid + apps"
+        type: choice
+        options: [smoke, full]
+        default: smoke
+      image_url:
+        description: "Full mode: direct URL to image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
+        type: string
+        default: ""
+      image_artifact:
+        description: "Full mode: artifact name holding the image (requires image_run_id). Empty = skip."
+        type: string
+        default: ""
+      image_run_id:
+        description: "Run ID that produced image_artifact. Empty = skip."
+        type: string
+        default: ""
+      waydroid_ota_system:
+        description: "WayDroid-ATV system OTA URL (swap A15/A16 here, no workflow edit needed)"
+        type: string
+        default: "https://waydroid-atv.github.io/ota/a16-qpr2/system"
+      waydroid_ota_vendor:
+        description: "WayDroid-ATV vendor OTA URL"
+        type: string
+        default: "https://waydroid-atv.github.io/ota/a16-qpr2/vendor"
+      system_type:
+        description: "Waydroid system type"
+        type: choice
+        options: [VANILLA, GAPPS]
+        default: VANILLA
+      app_list:
+        description: "Comma-separated package names, or 'default' for the S26 core set"
+        type: string
+        default: "default"
+      apk_bundle_url:
+        description: "Optional URL to a zip of <package>.apk files (else cb3100/apks/ in repo is used)"
+        type: string
+        default: ""
+      qemu_gpu:
+        description: "QEMU display device (virtio-gpu-pci is headless-safe; std is the fallback)"
+        type: choice
+        options: [virtio-gpu-pci, std, virtio-vga]
+        default: virtio-gpu-pci
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          egrep -c '(vmx|svm)' /proc/cpuinfo || true
+
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h / | tail -1
+
+      - name: Install QEMU + tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils
+          qemu-system-x86_64 --version | head -1
+          adb version | head -1
+          ls /usr/share/OVMF/ 2>/dev/null || echo "no OVMF dir (BIOS fallback will be used)"
+
+      - name: Cache smoke ISO
+        if: inputs.mode == 'smoke'
+        uses: actions/cache@v4
+        with:
+          path: cb3100-image.iso
+          key: cb3100-debian-live-standard-v1
+
+      - name: Download image artifact (if requested)
+        if: inputs.mode == 'full' && inputs.image_artifact != '' && inputs.image_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.image_artifact }}
+          run-id: ${{ inputs.image_run_id }}
+          github-token: ${{ github.token }}
+          path: cb3100-artifact-image
+
+      - name: Obtain image
+        env:
+          MODE: ${{ inputs.mode }}
+          IMAGE_URL: ${{ inputs.image_url }}
+          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
+          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
+          SYSTEM_TYPE: ${{ inputs.system_type }}
+        run: |
+          set -uo pipefail
+          mkdir -p cb3100-out/logs
+          IMG=""
+          if [ "$MODE" = "smoke" ]; then
+            if [ -s cb3100-image.iso ]; then
+              echo "using cached smoke ISO"
+            else
+              BASE="https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/"
+              ISO=$(curl -s "$BASE" | grep -oE 'debian-live-[0-9.]+-amd64-standard\.iso' | head -1)
+              echo "smoke ISO: $ISO"
+              [ -n "$ISO" ] || { echo "could not resolve Debian live ISO name"; exit 1; }
+              curl -L --fail -o cb3100-image.iso "$BASE$ISO"
+            fi
+            IMG="$PWD/cb3100-image.iso"
+          elif [ -n "$IMAGE_URL" ]; then
+            echo "downloading image_url"
+            curl -L --fail -o cb3100-image.download "$IMAGE_URL"
+            case "$IMAGE_URL" in
+              *.gz)  gzip -dc cb3100-image.download > cb3100-image.bin ;;
+              *.xz)  xz -dc cb3100-image.download > cb3100-image.bin ;;
+              *)     mv cb3100-image.download cb3100-image.bin ;;
+            esac
+            IMG="$PWD/cb3100-image.bin"
+          elif [ -d cb3100-artifact-image ]; then
+            IMG=$(find cb3100-artifact-image -type f \( -name '*.qcow2' -o -name '*.img' -o -name '*.raw' -o -name '*.iso' \) | head -1)
+            [ -n "$IMG" ] && IMG="$PWD/$IMG"
+            echo "artifact image: $IMG"
+          elif [ -f cb3100/base/build-image.sh ]; then
+            echo "building image via cb3100/base/build-image.sh"
+            echo "  WAYDROID_OTA_SYSTEM=$WAYDROID_OTA_SYSTEM"
+            echo "  WAYDROID_OTA_VENDOR=$WAYDROID_OTA_VENDOR"
+            echo "  SYSTEM_TYPE=$SYSTEM_TYPE"
+            ( cd cb3100/base && bash build-image.sh ) > cb3100-out/logs/build-image.log 2>&1 \
+              || { tail -n 120 cb3100-out/logs/build-image.log; exit 1; }
+            tail -n 40 cb3100-out/logs/build-image.log
+            IMG=$(find cb3100/base/out -type f \( -name '*.qcow2' -o -name '*.img' -o -name '*.raw' -o -name '*.iso' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
+            [ -n "$IMG" ] && IMG="$PWD/$IMG"
+            echo "built image: $IMG"
+          fi
+          if [ -z "$IMG" ] || [ ! -f "$IMG" ]; then
+            echo "NO IMAGE: full mode needs image_url, image_artifact+image_run_id, or cb3100/base/build-image.sh"
+            exit 1
+          fi
+          ls -lh "$IMG"
+          echo "IMAGE_PATH=$IMG" >> "$GITHUB_ENV"
+
+      - name: Obtain APK bundle (if requested)
+        if: inputs.mode == 'full' && inputs.apk_bundle_url != ''
+        env:
+          APK_BUNDLE_URL: ${{ inputs.apk_bundle_url }}
+        run: |
+          mkdir -p cb3100/apks
+          curl -L --fail -o /tmp/apks.zip "$APK_BUNDLE_URL"
+          unzip -o -q /tmp/apks.zip -d cb3100/apks
+          find cb3100/apks -name '*.apk' | head -50
+          echo "apk count: $(find cb3100/apks -name '*.apk' | wc -l)"
+
+      - name: Boot + test
+        timeout-minutes: 100
+        env:
+          MODE: ${{ inputs.mode }}
+          APP_LIST: ${{ inputs.app_list }}
+          APK_DIR: cb3100/apks
+          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
+          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
+          SYSTEM_TYPE: ${{ inputs.system_type }}
+          QEMU_GPU: ${{ inputs.qemu_gpu }}
+          OUT_DIR: cb3100-out
+        run: bash cb3100/lab/lab-test.sh
+
+      - name: Show verdicts
+        if: always()
+        run: |
+          cat cb3100-out/verdicts.json 2>/dev/null || echo "no verdicts.json produced"
+          echo "--- shots ---"; ls -lh cb3100-out/shots/ 2>/dev/null || true
+          echo "--- logs ---"; ls -lh cb3100-out/logs/ 2>/dev/null || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb3100-results-${{ inputs.mode }}-${{ github.run_id }}
+          path: cb3100-out/
+          if-no-files-found: warn
+          retention-days: 30
