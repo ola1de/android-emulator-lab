@@ -168,6 +168,8 @@ if [ ! -f build/testkey_rsa2048.pk8 ]; then
 fi
 python3 build/avbtool.py make_vbmeta_image --algorithm SHA256_RSA2048 --key build/testkey_rsa2048.pk8 --flags 3 --padding_size 4096 --output "$WORK/vbmeta.img"
 DIGEST=$(python3 build/avbtool.py calculate_vbmeta_digest --image "$WORK/vbmeta.img")
+python3 build/avbtool.py extract_public_key --key build/testkey_rsa2048.pk8 --output "$WORK/testkey.avbpubkey"
+PKDIGEST=$(sha1sum "$WORK/testkey.avbpubkey" | cut -d' ' -f1)
 SIZE=$(python3 - "$WORK/vbmeta.img" <<'PYEOF'
 import struct, sys
 d=open(sys.argv[1],'rb').read(256)
@@ -180,8 +182,9 @@ major_version: 2
 param: "androidboot.vbmeta.size=$SIZE"
 param: "androidboot.vbmeta.hash_alg=sha256"
 param: "androidboot.vbmeta.digest=$DIGEST"
+param: "androidboot.vbmeta.public_key_digest=$PKDIGEST"
 EOF
-echo "vbmeta digest $DIGEST size $SIZE"
+echo "vbmeta digest $DIGEST size $SIZE pubkey_sha1 $PKDIGEST"
 
 echo "== 10. rebuild super + GPT disk =="
 python3 build/lpmake.py "$WORK/super-new.img" \
