@@ -700,12 +700,11 @@ else
     echo "binderfs: NOT in Debian kernel config; building choff binder_linux DKMS (includes binderfs)"
     git clone --depth 1 https://github.com/choff/anbox-modules /tmp/anbox-modules
     AM_SHA=\$(git -C /tmp/anbox-modules rev-parse HEAD)
-    AM_VER=\$(grep -m1 '^PACKAGE_VERSION=' /tmp/anbox-modules/dkms.conf | cut -d= -f2 | tr -d '"')
-    echo "anbox-modules commit=\$AM_SHA version=\$AM_VER"
-    cp -a /tmp/anbox-modules "/usr/src/anbox-modules-\$AM_VER"
-    dkms add -m anbox-modules -v "\$AM_VER" -k "\$KVER"
-    dkms build -m anbox-modules -v "\$AM_VER" -k "\$KVER"
-    dkms install -m anbox-modules -v "\$AM_VER" -k "\$KVER" --force
+    echo "anbox-modules commit=\$AM_SHA (binder/dkms.conf PACKAGE anbox-binder/1)"
+    cp -rT /tmp/anbox-modules/binder /usr/src/anbox-binder-1
+    cp /tmp/anbox-modules/anbox.conf /etc/modules-load.d/anbox.conf 2>/dev/null || true
+    cp /tmp/anbox-modules/99-anbox.rules /lib/udev/rules.d/99-anbox.rules 2>/dev/null || true
+    dkms install anbox-binder/1 -k "\$KVER" --force
     MOD=\$(find "/lib/modules/\$KVER" -name 'binder_linux.ko*' | head -1)
     [ -n "\$MOD" ] || { echo "DKMS binder_linux module not found"; exit 1; }
     # Sign module with a build-time MOK key (Secure Boot PCs enroll the cert
@@ -716,7 +715,7 @@ else
     if [ -n "\$SIGN" ]; then "\$SIGN" sha256 /tmp/s26-mok.key /usr/share/s26/s26-mok.der "\$MOD" && echo "module signed (MOK cert shipped)"; fi
     rm -f /tmp/s26-mok.key
     depmod -a "\$KVER"
-    printf 'binderfs=dkms-choff\nanbox_modules_commit=%s\nanbox_modules_version=%s\n' "\$AM_SHA" "\$AM_VER" > /usr/share/s26/binder-path.txt
+    printf 'binderfs=dkms-choff\nanbox_modules_commit=%s\n' "\$AM_SHA" > /usr/share/s26/binder-path.txt
 fi
 mkdir -p /etc/modules-load.d
 echo binder_linux > /etc/modules-load.d/s26-binder.conf
