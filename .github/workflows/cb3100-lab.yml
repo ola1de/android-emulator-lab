@@ -1,45 +1,55 @@
 name: cb3100-lab
 
-# Dell Chromebook 3100 (cb3100) S26 universal-USB lab: boot the S26 live
-# image in QEMU/KVM as a USB stick would boot (USB storage, squashfs +
-# persistence), prove live-mode Waydroid start, LUKS-encrypted persistence
-# (S26 Private) vs plain persistence (S26 Open) isolation, second-PC
-# portability simulation, Windows dual-OS coexistence, and per-app verdicts.
+# Dell Chromebook 3100 (cb3100) S26 universal-USB lab — TWO ISO EDITIONS
+# (user pivot 19 Dec 2026 08:28 WAT, spec S26-Universal-USB-Spec-19Dec2026.md):
+#   S26-Private.iso — LUKS persistence (label s26priv), passphrase at boot.
+#   S26-Open.iso    — plain persistence (label s26open), no password.
+# Same S26 core; ONE edition on the stick at a time. This workflow builds
+# BOTH edition ISOs (matrix), then boots each edition's stick in QEMU/KVM
+# as a USB stick would boot (USB storage, squashfs + that edition's
+# persistence only), proves per-edition unlock/no-prompt behaviour, offline
+# readability contrast, per-edition app matrix, Open->Private migration via
+# backup/restore, second-PC portability simulation, and Windows dual-OS
+# coexistence. Per-edition verdicts are reported separately; combined-stick
+# (dual-partition) results are superseded and never deliverable evidence.
 #
 # Namespace: this workflow owns cb3100/ paths only. It never touches the PC
 # builder's s26/ paths or the s26-laptop-test workflow in this repo.
 # No real user accounts or secrets: the LUKS lab passphrase below is a
-# documented ephemeral lab value for a harness-created test volume. The
-# user's real passphrase is set by him at stick setup and never enters CI.
+# documented ephemeral lab value for harness-created test volumes (aligned
+# with base s26-lab-luks-setup). The user's real passphrase is set by him
+# at stick setup and never enters CI.
 #
-# Jobs: build-image (only when full mode must build from cb3100/base/)
-# feeds the lab job as an artifact, keeping each job <= 120 min.
-# Image sources for the lab job (first match wins):
+# Jobs: build-image matrix [private, open] (only when full mode must build
+# from cb3100/base/) feeds the lab job as artifacts
+# cb3100-image-private / cb3100-image-open, keeping each job <= 120 min.
+# Image sources for the lab job (first match wins, per edition):
 #   smoke: stock Debian live ISO (harness proof)
-#   full:  image_url -> image_artifact+image_run_id -> build-image artifact
+#   full:  image_url_<edition> -> cross-run artifacts (image_run_id)
+#          -> same-run build-image artifacts
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "smoke = stock Debian live ISO harness proof; full = S26 image + universal matrix"
+        description: "smoke = stock Debian live ISO harness proof; full = both S26 editions + per-edition matrix"
         type: choice
         options: [smoke, full]
         default: smoke
-      image_url:
-        description: "Full mode: direct URL to image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
+      image_url_private:
+        description: "Full mode: direct URL to S26-Private image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
         type: string
         default: ""
-      image_artifact:
-        description: "Full mode: artifact name holding the image (requires image_run_id). Empty = skip."
+      image_url_open:
+        description: "Full mode: direct URL to S26-Open image (iso/qcow2/raw/img, optionally .gz/.xz). Empty = artifact or in-repo build."
         type: string
         default: ""
       image_run_id:
-        description: "Run ID that produced image_artifact. Empty = skip."
+        description: "Run ID that produced cb3100-image-private/cb3100-image-open artifacts. Empty = same-run build or URLs."
         type: string
         default: ""
       profile_matrix:
-        description: "a-only = Fleex profile + apps; a-b = + Open isolation + second-PC sim; full = + wrong-pass reboot, no-persistence, safe-graphics, fallthrough"
+        description: "a-only = per-edition Fleex boot + apps + offline; a-b = + reboot/wrong-pass + second-PC sim; full = + no-persistence, safe-graphics, fallback desktop, migration, fallthrough"
         type: choice
         options: [a-only, a-b, full]
         default: full
@@ -70,15 +80,19 @@ on:
         type: string
         default: ""
       luks_lab_passphrase:
-        description: "Ephemeral LAB-ONLY passphrase for the harness-created LUKS test volume (never a user secret)"
+        description: "Ephemeral LAB-ONLY passphrase for harness-created LUKS test volumes (never a user secret; default matches base s26-lab-luks-setup)"
         type: string
-        default: "cb3100-lab-pass"
+        default: "lab-test-only"
 
 jobs:
   build-image:
-    if: inputs.mode == 'full' && inputs.image_url == '' && inputs.image_artifact == ''
+    if: inputs.mode == 'full' && inputs.image_url_private == '' && inputs.image_url_open == '' && inputs.image_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [private, open]
     steps:
       - uses: actions/checkout@v4
       - name: Free runner disk
@@ -102,33 +116,60 @@ jobs:
           find cb3100/base/bundle-extracted -maxdepth 3 | head -60
           find cb3100/base/bundle-extracted -name placement.json | head -3
           echo "bundle apks: $(find cb3100/base/bundle-extracted -name '*.apk' | wc -l)"
-      - name: Build S26 live image (LAB_MODE)
+          # Resolve the s26-asset-bundle root robustly (contract path first).
+          BUNDLE_ROOT="$PWD/cb3100/base/bundle-extracted/s26-asset-bundle"
+          if [ ! -d "$BUNDLE_ROOT" ]; then
+            PJ=$(find "$PWD/cb3100/base/bundle-extracted" -name placement.json | head -1)
+            [ -n "$PJ" ] && BUNDLE_ROOT=$(dirname "$PJ")
+            case "$BUNDLE_ROOT" in */s26-asset-bundle) ;; *) [ -d "$BUNDLE_ROOT/s26-asset-bundle" ] && BUNDLE_ROOT="$BUNDLE_ROOT/s26-asset-bundle" ;; esac
+          fi
+          echo "S26_ASSET_BUNDLE=$BUNDLE_ROOT"
+          echo "S26_ASSET_BUNDLE=$BUNDLE_ROOT" >> "$GITHUB_ENV"
+      - name: Build S26 edition image (LAB_MODE, EDITION=${{ matrix.edition }})
         env:
-          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
-          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
+          EDITION: ${{ matrix.edition }}
+          WAYDROID_OTA_SYSTEM: ${{ inputs.wayrdoid_ota_system }}
+          WAYDROID_OTA_VENDOR: ${{ inputs.wayrdoid_ota_vendor }}
           SYSTEM_TYPE: ${{ inputs.system_type }}
           LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
         run: |
           set -uo pipefail
           if [ ! -f cb3100/base/build-image.sh ]; then
-            echo "cb3100/base/build-image.sh not in repo — push the base build (cb3100/base/) or dispatch with image_url/image_artifact"
+            echo "cb3100/base/build-image.sh not in repo — push the base build (cb3100/base/) or dispatch with image_url_private/image_url_open"
+            exit 1
+          fi
+          if ! grep -q 'EDITION' cb3100/base/build-image.sh; then
+            echo "cb3100/base/build-image.sh has no EDITION support yet — edition rework not landed; cannot build S26-Private/S26-Open lab ISOs"
             exit 1
           fi
           case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
-          echo "ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1"
+          echo "EDITION=$EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1 OUTPUT=lab"
           cd cb3100/base
-          LAB_MODE=1 OUTPUT=lab LAB_TWO_VERSION=1 ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
-            S26_ASSET_BUNDLE="$PWD/bundle-extracted/s26-asset-bundle" S26_ASSET_BUNDLE_DIR="$PWD/bundle-extracted/s26-asset-bundle" S26_ASSETS_DIR="$PWD/bundle-extracted/s26-asset-bundle/media" \
+          LAB_MODE=1 OUTPUT=lab EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+            S26_ASSET_BUNDLE="$S26_ASSET_BUNDLE" S26_ASSET_BUNDLE_DIR="$S26_ASSET_BUNDLE" S26_ASSETS_DIR="$S26_ASSET_BUNDLE/media" \
             S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
             WAYDROID_OTA_SYSTEM="$WAYDROID_OTA_SYSTEM" WAYDROID_OTA_VENDOR="$WAYDROID_OTA_VENDOR" \
-            bash build-image.sh > build-image.log 2>&1 || { tail -n 150 build-image.log; exit 1; }
-          tail -n 40 build-image.log
+            bash build-image.sh > "build-image-$EDITION.log" 2>&1 || { tail -n 150 "build-image-$EDITION.log"; exit 1; }
+          tail -n 40 "build-image-$EDITION.log"
           ls -lh out/
-      - name: Upload built image
+          # Canonical edition ISO name (contract: S26-Private-lab.iso / S26-Open-lab.iso).
+          case "$EDITION" in private) WANT="S26-Private-lab.iso" ;; open) WANT="S26-Open-lab.iso" ;; esac
+          mkdir -p "edition-out-$EDITION"
+          if [ -f "out/$WANT" ]; then
+            cp "out/$WANT" "edition-out-$EDITION/$WANT"
+          else
+            FOUND=$(find out -maxdepth 1 -type f -name '*.iso' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
+            [ -n "$FOUND" ] || { echo "no ISO in out/ for EDITION=$EDITION"; exit 1; }
+            echo "contract name $WANT not produced; using $FOUND as $WANT (base naming drift — recorded)"
+            cp "$FOUND" "edition-out-$EDITION/$WANT"
+          fi
+          ls -lh "edition-out-$EDITION/"
+          sha256sum "edition-out-$EDITION/$WANT" | tee "edition-out-$EDITION/$WANT.sha256"
+      - name: Upload edition image
         uses: actions/upload-artifact@v4
         with:
-          name: cb3100-built-image
-          path: cb3100/base/out/
+          name: cb3100-image-${{ matrix.edition }}
+          path: cb3100/base/edition-out-${{ matrix.edition }}/
           if-no-files-found: error
           retention-days: 14
 
@@ -169,30 +210,60 @@ jobs:
           path: cb3100-image.iso
           key: cb3100-debian-live-standard-v1
 
-      - name: Download built image (same run)
-        if: inputs.mode == 'full' && inputs.image_url == '' && inputs.image_artifact == ''
+      - name: Download Private image (same run)
+        if: inputs.mode == 'full' && inputs.image_url_private == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: cb3100-built-image
-          path: cb3100-built-image
+          name: cb3100-image-private
+          path: cb3100-image-private
 
-      - name: Download image artifact (cross-run, if requested)
-        if: inputs.mode == 'full' && inputs.image_artifact != '' && inputs.image_run_id != ''
+      - name: Download Open image (same run)
+        if: inputs.mode == 'full' && inputs.image_url_open == '' && inputs.image_run_id == ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.image_artifact }}
+          name: cb3100-image-open
+          path: cb3100-image-open
+
+      - name: Download Private image artifact (cross-run, if requested)
+        if: inputs.mode == 'full' && inputs.image_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cb3100-image-private
           run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          path: cb3100-artifact-image
+          path: cb3100-image-private
 
-      - name: Obtain image
+      - name: Download Open image artifact (cross-run, if requested)
+        if: inputs.mode == 'full' && inputs.image_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cb3100-image-open
+          run-id: ${{ inputs.image_run_id }}
+          github-token: ${{ github.token }}
+          path: cb3100-image-open
+
+      - name: Obtain images
         env:
           MODE: ${{ inputs.mode }}
-          IMAGE_URL: ${{ inputs.image_url }}
+          IMAGE_URL_PRIVATE: ${{ inputs.image_url_private }}
+          IMAGE_URL_OPEN: ${{ inputs.image_url_open }}
         run: |
           set -uo pipefail
           mkdir -p cb3100-out/logs
-          IMG=""
+          fetch_url() { # $1 url $2 dest-prefix -> echoes path
+            curl -L --fail -o "$2.download" "$1"
+            case "$1" in
+              *.gz)  gzip -dc "$2.download" > "$2.bin" ;;
+              *.xz)  xz -dc "$2.download" > "$2.bin" ;;
+              *)     mv "$2.download" "$2.bin" ;;
+            esac
+            echo "$PWD/$2.bin"
+          }
+          find_in() { # $1 dir -> echoes newest image path or empty
+            [ -d "$1" ] || { echo ""; return; }
+            local f; f=$(find "$1" -type f \( -name '*.iso' -o -name '*.qcow2' -o -name '*.img' -o -name '*.raw' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
+            [ -n "$f" ] && echo "$PWD/$f" || echo ""
+          }
           if [ "$MODE" = "smoke" ]; then
             if [ -s cb3100-image.iso ]; then
               echo "using cached smoke ISO"
@@ -203,30 +274,25 @@ jobs:
               [ -n "$ISO" ] || { echo "could not resolve Debian live ISO name"; exit 1; }
               curl -L --fail -o cb3100-image.iso "$BASE$ISO"
             fi
-            IMG="$PWD/cb3100-image.iso"
-          elif [ -n "$IMAGE_URL" ]; then
-            curl -L --fail -o cb3100-image.download "$IMAGE_URL"
-            case "$IMAGE_URL" in
-              *.gz)  gzip -dc cb3100-image.download > cb3100-image.bin ;;
-              *.xz)  xz -dc cb3100-image.download > cb3100-image.bin ;;
-              *)     mv cb3100-image.download cb3100-image.bin ;;
-            esac
-            IMG="$PWD/cb3100-image.bin"
-          else
-            for d in cb3100-artifact-image cb3100-built-image; do
-              [ -d "$d" ] || continue
-              IMG=$(find "$d" -type f \( -name '*.iso' -o -name '*.qcow2' -o -name '*.img' -o -name '*.raw' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
-              [ -n "$IMG" ] && break
-            done
-            [ -n "$IMG" ] && IMG="$PWD/$IMG"
-            echo "artifact image: $IMG"
+            echo "IMAGE_PATH=$PWD/cb3100-image.iso" >> "$GITHUB_ENV"
+            ls -lh cb3100-image.iso
+            exit 0
           fi
-          if [ -z "$IMG" ] || [ ! -f "$IMG" ]; then
-            echo "NO IMAGE: full mode needs image_url, image_artifact+image_run_id, or a successful build-image job"
+          IMG_PRIV=""; IMG_OPEN=""
+          [ -n "$IMAGE_URL_PRIVATE" ] && IMG_PRIV=$(fetch_url "$IMAGE_URL_PRIVATE" cb3100-private)
+          [ -n "$IMAGE_URL_OPEN" ] && IMG_OPEN=$(fetch_url "$IMAGE_URL_OPEN" cb3100-open)
+          [ -z "$IMG_PRIV" ] && IMG_PRIV=$(find_in cb3100-image-private)
+          [ -z "$IMG_OPEN" ] && IMG_OPEN=$(find_in cb3100-image-open)
+          echo "IMAGE_PRIVATE=$IMG_PRIV"
+          echo "IMAGE_OPEN=$IMG_OPEN"
+          if [ -z "$IMG_PRIV" ] && [ -z "$IMG_OPEN" ]; then
+            echo "NO IMAGES: full mode needs image_url_private/image_url_open, image_run_id artifacts, or a successful build-image matrix"
             exit 1
           fi
-          ls -lh "$IMG"
-          echo "IMAGE_PATH=$IMG" >> "$GITHUB_ENV"
+          [ -n "$IMG_PRIV" ] && ls -lh "$IMG_PRIV"
+          [ -n "$IMG_OPEN" ] && ls -lh "$IMG_OPEN"
+          echo "IMAGE_PRIVATE=$IMG_PRIV" >> "$GITHUB_ENV"
+          echo "IMAGE_OPEN=$IMG_OPEN" >> "$GITHUB_ENV"
 
       - name: Prepare asset bundle + APKs + app list
         if: inputs.mode == 'full'
@@ -285,7 +351,7 @@ jobs:
           echo "APK_DIR_RESOLVED=$APK_DIR_RESOLVED" >> "$GITHUB_ENV"
           echo "APP_LIST_RESOLVED=$APP_LIST_RESOLVED" >> "$GITHUB_ENV"
 
-      - name: Boot + test (universal matrix)
+      - name: Boot + test (per-edition matrix)
         timeout-minutes: 110
         env:
           MODE: ${{ inputs.mode }}
@@ -293,8 +359,8 @@ jobs:
           BOOT_VIA: ${{ inputs.boot_via }}
           APP_LIST: ${{ env.APP_LIST_RESOLVED || inputs.app_list }}
           APK_DIR: ${{ env.APK_DIR_RESOLVED || 'cb3100/apks' }}
-          WAYDROID_OTA_SYSTEM: ${{ inputs.waydroid_ota_system }}
-          WAYDROID_OTA_VENDOR: ${{ inputs.waydroid_ota_vendor }}
+          WAYDROID_OTA_SYSTEM: ${{ inputs.wayrdoid_ota_system }}
+          WAYDROID_OTA_VENDOR: ${{ inputs.wayrdoid_ota_vendor }}
           SYSTEM_TYPE: ${{ inputs.system_type }}
           LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
           OUT_DIR: cb3100-out
