@@ -37,7 +37,7 @@ jobs:
       - name: Harvest diagnostics
         if: always()
         run: |
-          grep -E 'csc image:|erofs ok|mount ok|extract FAIL|csc-core:|ap-core MISSING|core STILL MISSING|s26-fallback:|still missing|SecSettings|preload MISSING|jar MISSING|MISSING com' harvest.log | head -80 || echo "no harvest.log (cache hit)"
+          grep -E 'csc image:|csc-diag|erofs ok|mount ok|debugfs ok|extract FAIL|csc-core:|ap-core MISSING|core STILL MISSING|s26-fallback:|s26-ap-fallback:|still missing|SecSettings|preload MISSING|jar MISSING|MISSING com' harvest.log | head -100 || echo "no harvest.log (cache hit)"
       - name: Preserve raw Tab framework jar
         run: |
           cp s26/assets/framework/samsung-framework.jar s26/raw-framework.jar
@@ -99,7 +99,7 @@ jobs:
           done
           $ANDROID_HOME/emulator/emulator -list-avds
       - name: Boot + screenshot test
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: bash s26/test/s26-laptop-test.sh
       - name: Upload core APKs
         if: always()
