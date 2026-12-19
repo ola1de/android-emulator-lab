@@ -488,6 +488,7 @@ wait_linux() {
   [ -f "$SHOTS/$prof-00-grub.png" ] && grub_hash=$(shot_hash "$SHOTS/$prof-00-grub.png")
   for i in $(seq 1 72); do
     kill -0 "$QEMU_PID" 2>/dev/null || { jsetp "$prof" boot_evidence "qemu-died"; return 1; }
+    if serial_has "Failed to boot both|you need to load the kernel"; then jsetp "$prof" boot_evidence "grub-kernel-not-found"; jsetp "$prof" boot_ok "0"; return 1; fi
     if serial_has "CB3100_READY"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "serial:CB3100_READY"; break; fi
     if ssh_up; then T_READY=$(now_s); jsetp "$prof" boot_evidence "ssh-up"; break; fi
     if [ $((i % 3)) -eq 0 ]; then
@@ -496,7 +497,7 @@ wait_linux() {
       if [ -n "$h" ] && [ "$h" != "$grub_hash" ]; then
         if [ "$h" = "$last_hash" ]; then stable=$((stable+1)); else stable=0; fi
         last_hash="$h"
-        if [ "$stable" -ge 1 ]; then T_READY=$(now_s); jsetp "$prof" boot_evidence "frame-progression-settled"; break; fi
+        if [ "$stable" -ge 1 ] && serial_has "Linux version|CB3100_READY"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "frame+serial-kernel"; break; fi
       fi
     fi
     sleep 10
