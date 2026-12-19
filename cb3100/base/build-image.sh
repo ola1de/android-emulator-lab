@@ -389,11 +389,20 @@ prepare_host() {
     if in_debian && command -v lb >/dev/null 2>&1; then return 0; fi
     if command -v docker >/dev/null 2>&1; then
         log "re-executing in debian:13 container (live-build needs Debian)"
+        # Bundle dir form: translate host path under SCRIPT_DIR to /build.
+        local bundle_env=()
+        if [ -n "${ASSET_BUNDLE:-}" ]; then
+            case "$ASSET_BUNDLE" in
+                "$SCRIPT_DIR"/*) bundle_env=(-e "ASSET_BUNDLE=/build/${ASSET_BUNDLE#$SCRIPT_DIR/}" -e "S26_ASSET_BUNDLE=/build/${ASSET_BUNDLE#$SCRIPT_DIR/}") ;;
+                *) die "ASSET_BUNDLE=$ASSET_BUNDLE is outside $SCRIPT_DIR; container build cannot see it (use ASSET_BUNDLE_URL or place bundle under base/)" ;;
+            esac
+        fi
         exec docker run --rm --privileged \
             -e S26_IN_CONTAINER=1 \
             -e ANDROID_TRACK -e WAYDROID_TYPE -e WAYDROID_INIT_AT_BUILD \
             -e EDITION \
             -e FLEEX_ONLY -e LAB_MODE -e OUTPUT \
+            "${bundle_env[@]}" \
             -e ASSET_BUNDLE_URL -e ASSET_BUNDLE_SHA256 \
             -e S26_ASSET_BUNDLE_URL -e S26_ASSET_BUNDLE_SHA256 \
             -e UCM_COMMIT \
@@ -527,6 +536,9 @@ fetch_bundle() {
         BUNDLE_DIR="$ASSET_BUNDLE"
         BUNDLE_SHA256=$(cd "$BUNDLE_DIR" && find . -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
     else
+        if [ "$LAB_MODE" = "1" ]; then
+            die "LAB_MODE build without Tab bundle (ASSET_BUNDLE/ASSET_BUNDLE_URL unset inside build env); lab proof would be meaningless"
+        fi
         log "no Tab bundle supplied; image ships without Tab apps (coordinator/lab supplies it)"
         return 0
     fi
@@ -742,6 +754,7 @@ EOF
     if [ -n "${BUNDLE_DIR:-}" ]; then
         log "copying Tab bundle from $BUNDLE_DIR (read-only)"
         cp -a "${BUNDLE_DIR}/." config/includes.chroot/usr/share/s26/bundle/
+        [ -f config/includes.chroot/usr/share/s26/bundle/placement.json ] || die "bundle copy failed: placement.json missing in includes.chroot"
         log "staging Waydroid overlay from bundle placement.json"
         python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
             --bundle "$BUNDLE_DIR" \
@@ -778,6 +791,12 @@ for g in video audio input render seat plugdev netdev bluetooth; do
     getent group "$g" >/dev/null && usermod -aG "$g" s26 || true
 done
 echo "s26 ALL=(ALL) NOPASSWD: /usr/bin/systemctl start waydroid-container.service, /usr/bin/waydroid, /usr/local/bin/s26-stage-overlay" > /etc/sudoers.d/s26
+# greetd default_session runs as user 'greeter' (config.toml); without
+# it greetd exits instantly (lab run 50546524227: "configured default
+# session user 'greeter' not found" start-limit loop).
+id greeter >/dev/null 2>&1 || useradd -r -M -d /var/lib/greetd -s /usr/sbin/nologin greeter
+mkdir -p /var/lib/greetd
+chown greeter:greeter /var/lib/greetd 2>/dev/null || chown greeter /var/lib/greetd
 chmod 440 /etc/sudoers.d/s26
 # Seed labwc config for the live user.
 mkdir -p /home/s26/.config/labwc
@@ -945,6 +964,8 @@ echo "lab ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/lab
 chmod 440 /etc/sudoers.d/lab
 touch /etc/s26-lab-mode
 systemctl enable ssh.service || systemctl enable sshd.service || true
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n' > /etc/ssh/sshd_config.d/10-s26-lab.conf
 systemctl enable s26-lab-ready.service
 # Lab test persistence, per edition: s26-lab-luks-setup creates an
 # ephemeral test volume matching THIS ISO's edition (Private lab ISO ->
