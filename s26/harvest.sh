@@ -206,15 +206,27 @@ wc -l assets/samsung-packages.txt; ls assets/apks | wc -l
 # removes stock SettingsGoogle so Samsung Settings is the live Settings.
 echo "-- Samsung Settings (SecSettings) --"
 find fw/tree -iname "*Settings*.apk" | grep -i "priv-app" | head -20 || true
-SECSET=$(find fw/tree -iname "SecSettings*.apk" | head -1)
+# Exact filename + package verification: SecSettingsIntelligence.apk also
+# matches SecSettings* and sorts first (run45 harvested the wrong APK).
+SECSET=""
+for cand in $(find fw/tree -name "SecSettings.apk" | head -5); do
+  PKG=$("$AAPT2" dump packagename "$cand" 2>/dev/null | head -1)
+  echo "SecSettings candidate: $cand pkg=$PKG"
+  if [ "$PKG" = "com.android.settings" ]; then SECSET=$cand; break; fi
+done
 if [ -n "$SECSET" ]; then
-  PKG=$("$AAPT2" dump packagename "$SECSET" 2>/dev/null | head -1)
-  echo "SecSettings candidate: $SECSET pkg=$PKG"
   mkdir -p assets/apks/com.android.settings
-  cp "$(dirname "$SECSET")"/*.apk assets/apks/com.android.settings/ 2>/dev/null || cp "$SECSET" assets/apks/com.android.settings/
+  cp "$SECSET" assets/apks/com.android.settings/SecSettings.apk
   ls -lh assets/apks/com.android.settings/
 else
   echo "SecSettings NOT FOUND in AP trees"
+fi
+# Settings search intelligence (com.android.settings.intelligence)
+SSI=$(find fw/tree -name "SecSettingsIntelligence.apk" | head -1)
+if [ -n "$SSI" ]; then
+  mkdir -p assets/apks/com.android.settings.intelligence
+  cp "$SSI" assets/apks/com.android.settings.intelligence/
+  echo "SecSettingsIntelligence harvested"
 fi
 # CSC preload scan: Samsung core apps may ship in the CSC image preloads.
 if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
@@ -227,20 +239,25 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
     base=$(basename "$img" .img.lz4)
     echo "csc image: $base"
     lz4 -dc "$img" > fw/csc.img 2>/dev/null || { echo "lz4 fail $base"; continue; }
+    python3 sparse2img.py fw/csc.img fw/csc-raw.img 2>/dev/null || cp fw/csc.img fw/csc-raw.img
+    rm -f fw/csc.img
+    echo "csc-diag $base: $(file -b fw/csc-raw.img 2>/dev/null | cut -c1-100)"
     mkdir -p "fw/csctree/$base"
-    if fsck.erofs --extract="fw/csctree/$base" fw/csc.img > "fw/csc-$base.log" 2>&1; then
+    if fsck.erofs --extract="fw/csctree/$base" fw/csc-raw.img > "fw/csc-$base.log" 2>&1; then
       echo "erofs ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
     else
       mkdir -p fw/cscmnt
-      if sudo mount -o loop,ro fw/csc.img fw/cscmnt 2>>"fw/csc-$base.log"; then
+      if sudo mount -o loop,ro fw/csc-raw.img fw/cscmnt 2>>"fw/csc-$base.log"; then
         sudo cp -r fw/cscmnt/. "fw/csctree/$base/" 2>/dev/null || true
         sudo umount fw/cscmnt || true
         echo "mount ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
+      elif debugfs -R "rdump / fw/csctree/$base" fw/csc-raw.img >>"fw/csc-$base.log" 2>&1 && [ -n "$(find fw/csctree/$base -name '*.apk' | head -1)" ]; then
+        echo "debugfs ok $base: $(find fw/csctree/$base -name '*.apk' | wc -l) apks"
       else
-        echo "extract FAIL $base"; tail -3 "fw/csc-$base.log" || true
+        echo "extract FAIL $base"; head -5 "fw/csc-$base.log" || true
       fi
     fi
-    rm -f fw/csc.img
+    rm -f fw/csc-raw.img
   done
   echo "-- csc apk inventory --"; find fw/csctree -name "*.apk" | head -60
   find fw/csctree -name "*.apk" | while IFS= read -r F; do
@@ -302,6 +319,47 @@ if [ -n "$MISSING" ]; then
   cat assets/core-packages.txt
 fi
 
+# S26 AP fallback: Notes/SBrowser/OneConnect/GameTools/ThemeStore/CallCore/
+# PayNow ship in the S26 phone AP trees, not in Tab AP/CSC/USERDATA. Scan
+# the S26 AP trees for any WANT packages still missing (labelled s26-ap).
+echo "-- S26 AP fallback for missing core apps --"
+MISSING2=""
+for p in $WANT; do
+  if [ ! -f "assets/apks/$p.apk" ] && [ ! -d "assets/apks/$p" ]; then MISSING2="$MISSING2 $p"; fi
+done
+echo "still missing before AP fallback:$MISSING2"
+if [ -n "$MISSING2" ]; then
+  "$SAM" download --model SM-S942B --region EUX --select ap --out-dir fw/s26ap 2>&1 | tail -2 || echo "S26 AP download failed"
+  if ls fw/s26ap/AP_*.tar.md5 >/dev/null 2>&1; then
+    mkdir -p fw/s26apx fw/s26lp
+    tar -xf fw/s26ap/AP_*.tar.md5 -C fw/s26apx super.img.lz4 2>/dev/null || tar -xf fw/s26ap/AP_*.tar.md5 -C fw/s26apx
+    lz4 -dc fw/s26apx/super.img.lz4 > fw/s26super.img
+    rm -rf fw/s26ap fw/s26apx
+    python3 build/lpunpack.py fw/s26super.img fw/s26lp
+    rm -f fw/s26super.img fw/s26lp/vendor*.img fw/s26lp/odm*.img fw/s26lp/*_b.img fw/s26lp/system_dlkm*.img
+    mkdir -p fw/s26tree
+    for part in system product system_ext; do
+      img=fw/s26lp/${part}_a.img; [ -f "$img" ] || img=fw/s26lp/${part}.img
+      [ -f "$img" ] || continue
+      fsck.erofs --extract=fw/s26tree/$part "$img" >/dev/null 2>&1 || fsck.erofs --extract=fw/s26tree/$part "$img" || echo "s26 extract FAIL $part"
+      rm -f "$img"
+    done
+    find fw/s26tree -name "*.apk" | while IFS= read -r F; do
+      PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
+      case " $MISSING2 " in *" $PKG "*) ;; *) continue;; esac
+      if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+        mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+        echo "$PKG" >> assets/core-packages.txt
+        echo "s26-ap-fallback: $PKG <- $F"
+      fi
+    done
+    rm -rf fw/s26tree fw/s26lp
+    sort -u assets/core-packages.txt -o assets/core-packages.txt
+  fi
+  for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "core STILL MISSING after AP fallback $p"; done
+  cat assets/core-packages.txt
+fi
+
 echo "== fonts =="
 cp $SYS/fonts/Samsung*.ttf assets/fonts/ 2>/dev/null || true
 SO=$(find fw/tree -iname "SamsungOne.apk" | head -1)
@@ -354,4 +412,9 @@ for pat in SamsungNotes Notes40 SBrowser SmartThings; do
 done
 sort -u assets/core-packages.txt -o assets/core-packages.txt
 ls assets/apks/ | wc -l; ls assets/permissions/ | wc -l; du -sh assets
+# Free runner disk for build + emulator userdata (run45: emulator FATAL
+# "Not enough space to create userdata partition" after harvest left the
+# firmware trees and preload zips on disk).
+rm -rf fw/tree fw/lp fw/csctree fw/cscx fw/s26tree fw/s26lp /tmp/s26corezip /tmp/s26apps_apks.zip /tmp/corezip /tmp/apps_apks.zip
+df -h . | tail -1
 echo HARVEST_DONE
