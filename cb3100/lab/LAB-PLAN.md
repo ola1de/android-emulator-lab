@@ -1,7 +1,8 @@
-# cb3100 Lab Plan — S26 Universal USB, Two ISO Editions (Dell Chromebook 3100)
+# cb3100 Lab Plan — Tab Universal USB, Two ISO Editions (Dell Chromebook 3100)
 
-Lab-test engineering for the S26 universal-USB build (user: Omotoso Omotayo
-Olawande). This VM has no `/dev/kvm`, no Docker, no QEMU, so all boot testing
+Lab-test engineering for the Tab universal-USB build (user: Omotoso Omotayo
+Olawande) — Galaxy Tab S12 Ultra software (SM-X946B, X946BXXS3AZL3) on the
+Dell stick; S26 software remains the A56 phone-port target only. This VM has no `/dev/kvm`, no Docker, no QEMU, so all boot testing
 runs on GitHub Actions public runners (KVM available) in the public repo
 `ola1de/android-emulator-lab`, driven through the `custom.github` PAT
 Contents/Actions API. The PC S26 builder shares that repo under `s26/` +
@@ -9,56 +10,65 @@ Contents/Actions API. The PC S26 builder shares that repo under `s26/` +
 overwrites their files (enforced in `gh_lab_cb3100.py`).
 
 Design inputs folded in (all 19 Dec 2026): WayDroid-ATV Android base
-coordinator findings; Universal USB spec
-(`S26-Universal-USB-Spec-19Dec2026.md`); **user pivot 08:28 WAT — two ISO
-editions, one on the stick at a time**; **user decision 08:29 WAT — Open
-edition tested first on his Dell, then switch to Private** (his sequence:
-audio Steps 1–5 → USB speed check → Open live test → Private; lab timing
-does not rush him, lab priority is Open ISO readiness). His Dell checklist:
-`Dell3100-Open-ISO-Live-Test-Checklist.md` — lab evidence maps to its items
-via `verdicts.json` `checklist_map`.
+coordinator findings; **user pivot 08:28 WAT — two ISO editions, one on the
+stick at a time**; **user decision 08:29 WAT — Open edition tested first on
+his Dell, then switch to Private**; **user pause 08:34 WAT** (Dell stick
+build paused to plan for the Tab; lab state preserved); **Route A chosen
+08:35 WAT — Dell stick re-based to Galaxy Tab S12 Ultra software (free)**,
+spec `Tab-Universal-USB-Spec-19Dec2026.md` (supersedes the S26 stick spec).
+His sequence is unchanged: audio Steps 1–5 → USB speed check → Tab-Open live
+test → Tab-Private; lab timing does not rush him, lab priority is Tab-Open
+ISO readiness. His Dell checklist:
+`Dell3100-Open-ISO-Live-Test-Checklist.md` (Tab naming) — lab evidence maps
+to its items via `verdicts.json` `checklist_map`. Smoke PASS run
+**50456186471 remains core harness evidence** (USB boot plumbing is
+edition-independent).
 
 | File | Repo path | Role |
 |---|---|---|
-| `cb3100-lab.yml` | `.github/workflows/cb3100-lab.yml` | Workflow: build-image matrix [private, open] + lab job (pushed LAST) |
-| `lab-test.sh` | `cb3100/lab/lab-test.sh` | In-runner driver: per-edition matrix, LUKS driving, offline checks, migration, verdicts |
+| `cb3100-lab.yml` | `.github/workflows/cb3100-lab.yml` | Workflow: build-image matrix [tab_open, tab_private] + lab job (pushed LAST) |
+| `lab-test.sh` | `cb3100/lab/lab-test.sh` | In-runner driver (v4 Tab): per-edition matrix, LUKS driving, offline checks, DeX windows, migration, verdicts |
 | `gh_lab_cb3100.py` | `cb3100/lab/gh_lab_cb3100.py` | Local driver: push / dispatch / runs / artifacts / logs |
 | `LAB-PLAN.md` | `cb3100/lab/LAB-PLAN.md` | This plan |
 
-## The two ISO editions (what the lab must prove)
+## The two Tab ISO editions (what the lab must prove)
 
-Two ISO files from one S26 core; **one edition on the stick at a time**.
+Two ISO files from one Tab core (SM-X946B / X946BXXS3AZL3 layer on the
+proven WayDroid-ATV host runtime); **one edition on the stick at a time**.
+Verdict edition keys are **`editions.tab_open` / `editions.tab_private`**
+(apps[] uses the same keys) — Tab-Open first, mirroring his Dell order.
 The earlier dual-partition stick (both persistence volumes on one stick,
 GRUB picks a persona) is **superseded** — the harness never attaches both
 edition volumes to one boot and never presents combined-stick results as
 deliverable evidence.
 
-- **`S26-Private.iso`** — LUKS2 persistence, inner ext4 label **`s26priv`**,
+- **`Tab-Private.iso`** — LUKS2 persistence, inner ext4 label **`tabpriv`**,
   passphrase at boot, recovery passphrase as second keyslot. Lab build:
-  `S26-Private-lab.iso` (`EDITION=private`).
-- **`S26-Open.iso`** — plain ext4 persistence, label **`s26open`**, no
+  `Tab-Private-lab.iso` (workflow matrix `tab_private`, base
+  `EDITION=private` + `TAB_EDITION=tab_private`).
+- **`Tab-Open.iso`** — plain ext4 persistence, label **`tabopen`**, no
   prompt; anyone with the stick can read it. Lab build:
-  `S26-Open-lab.iso` (`EDITION=open`).
+  `Tab-Open-lab.iso` (matrix `tab_open`, base `EDITION=open`).
 - **Per-edition GRUB** (both editions): 0 kiosk (edition persistence
   params, default), 1 safe graphics, 2 fallback desktop, 3 no-persistence.
   Every boot verifies selection from `/proc/cmdline`
   (`persistence-label` + edition/session params) against the mounted
   persistence device label (`logs/label-evidence-<profile>.txt`).
-- **exFAT shared** (~8 GB real, 1 G lab): created by both editions' setup;
-  readable from Windows and S26; not private. Switching editions asks
+- **exFAT shared** (~8 GB real, 1 G lab, label `TABSHARED`): created by both
+  editions' setup; readable from Windows and Tab; not private. Switching editions asks
   keep-shared: yes preserves it, no recreates it empty — **both ways are
   lab-proven** in migration.
-- **Switching = migration** (his exact path): backup in Open → write
-  Private ISO → Private setup (passphrase + recovery slot) → restore →
-  data present. Required lab proof, not optional.
+- **Switching = migration** (his exact path): backup in Tab-Open → rewrite
+  stick with Tab-Private ISO → Private setup (passphrase + recovery slot) →
+  restore → data present. Required lab proof, not optional.
 - Lab persistence is 6 G per edition (migration 4 G) vs ~48 G real —
   edition mechanics proven, capacity not.
 
-**Lab priority order** (mirrors his Dell order): (1) Open app matrix +
-persistence + coexistence; (2) Private unlock / offline unreadability /
+**Lab priority order** (mirrors his Dell order): (1) Tab-Open app matrix +
+persistence + coexistence; (2) Tab-Private unlock / offline unreadability /
 app matrix; (3) Open→Private migration. Run order and `verdicts.json`
-sections follow it: `editions.open` first, then `editions.private`, then
-`migration`, `coexistence`, `checklist_map`.
+sections follow it: `editions.tab_open` first, then `editions.tab_private`,
+then `migration`, `coexistence`, `checklist_map`.
 
 ## Per-edition test matrix
 
@@ -69,21 +79,21 @@ Boot device is USB mass storage (xHCI) — the stick boot path itself is
 under test. Each boot attaches only that edition's ISO + that edition's
 persistence disk + exFAT shared + Windows-like internal disk.
 
-### Open edition (priority 1)
+### Tab-Open edition (priority 1)
 
 | Boot | HW | GRUB | Proves |
 |---|---|---|---|
-| OA | A | 0 kiosk | **No passphrase prompt** (serial watch), S26 home, markers, **app matrix full (21 placement packages)**, coexistence (NTFS RO/write-blocked/RTC), shared exchange file, checklist AOSP probe |
+| OA | A | 0 kiosk | **No passphrase prompt** (serial watch), Tab home, markers, **Tab app matrix full (placement.json slim set; tablet One UI Home, Samsung Notes, DeX components first)**, **DeX window test at 1366×768**, coexistence (NTFS RO/write-blocked/RTC), shared exchange file, checklist AOSP probe |
 | OA2 | A | 0 kiosk | Reboot survival (home file + dummy Wi-Fi + Android files = his wallpaper/note/Wi-Fi test) |
 | OB | B | 0 kiosk | Second-PC portability sim, apps spot-check, pc-profile distinct from OA |
-| OD | A | 2 fallback desktop | Desktop entry reaches Linux with `s26.session=desktop` cmdline |
+| OD | A | 2 fallback desktop | Desktop entry reaches Linux with `tab.session=desktop` cmdline (`s26.` fallback accepted) |
 | offline | host | — | **Contrast evidence: Open is open** — marker tokens FOUND in raw persistence bytes, `debugfs` reads probe files, not LUKS |
 
-### Private edition (priority 2)
+### Tab-Private edition (priority 2)
 
 | Boot | HW | GRUB | Proves |
 |---|---|---|---|
-| PA | A | 0 kiosk | Correct-passphrase unlock → home, markers, **app matrix full**, `unlock_seconds` measured |
+| PA | A | 0 kiosk | Correct-passphrase unlock → home, markers, **Tab app matrix full**, **DeX window test**, `unlock_seconds` measured |
 | PWRONG | A | 0 kiosk | **Wrong passphrase ×2 → retry prompt, never unlocks** (no READY/ssh after each), then correct works; PA markers present = reboot survival |
 | PB | B | 0 kiosk | Unlock + portability sim, apps spot-check, pc-profile distinct |
 | PS | B | 1 safe graphics | Software-rendering path reaches Android home (renderer recorded) |
@@ -94,10 +104,22 @@ persistence disk + exFAT shared + Windows-like internal disk.
 
 | Boot | Image | Proves |
 |---|---|---|
-| MO | Open | Markers + `shared-keep.txt`; **backup helper in-guest** (`s26-persistence-backup` if present, else lab tar — method recorded) → `shared/mig-backup` |
-| MP0 | Private (entry 3) | Recreate migration volume as Private via **`s26-lab-luks-setup private`** in-guest (host-side fallback recorded) + **recovery slot** added/verified; restore backup (real helper tried first, cross-edition behaviour recorded; lab tar carries proof). Shared untouched (keep=yes simulation) |
-| MP | Private (entry 0) | Unlock → **migration markers present** (Linux + Android); shared keep-file intact; shared UUID + file hash unchanged across rewrite |
-| MP2 | Private (entry 0) | After shared recreated empty (**keep=no**): shared empty by choice, Private markers still survive |
+| MO | Tab-Open | Markers + `shared-keep.txt`; **backup in Open** (`tab-persistence-backup` helper if present, else ssh lab tar — method recorded) → `shared/mig-backup` |
+| MP0 | Tab-Private (entry 3) | **Stick rewritten with Tab-Private ISO** (MP0 boots the Tab-Private image); recreate migration volume as Private via **`tab-lab-luks-setup private`** in-guest (`s26-` fallback; host-side fallback recorded) + **recovery slot** added/verified; restore backup (real helper tried first, cross-edition behaviour recorded; lab tar carries proof). Shared untouched (keep=yes simulation) |
+| MP | Tab-Private (entry 0) | Unlock → **migration markers present** (Linux + Android); shared keep-file intact; shared UUID + file hash unchanged across rewrite |
+| MP2 | Tab-Private (entry 0) | After shared recreated empty (**keep=no**): shared empty by choice, Private markers still survive |
+
+### DeX / window behaviour (OA + PA, 1366×768)
+
+After the Tab home is up, the harness launches two Tab apps (Samsung Notes
++ Gallery preferred), enables freeform support settings, starts each with
+`am start --windowingMode freeform`, attempts a title-bar drag, and
+screenshots every state (`<prof>-dex-00-home` … `03-after-drag`).
+`dex_windows` is judged **only** from `dumpsys activity/window` evidence:
+**works** = both tasks in freeform windowing mode; **partial** = one
+freeform task or split/multi-window only; **unavailable** = everything
+stayed fullscreen (or candidate apps missing). DeX is never faked; the
+renderer, native bridge and abilist are recorded per edition alongside.
 
 ### Coexistence (once, in OA) + fallthrough
 
@@ -116,11 +138,13 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 ## verdicts.json schema
 
 - `run` — mode, images, matrix, verdict counts, notes/caveats.
-- `editions.open` / `editions.private` (Open first) — per-edition verdicts
-  reported separately: unlock/no-prompt, wrong-pass (Private), offline
-  results, persistence reboot + profile-B, shared exchange, app counts
-  (`app_verdict_counts`, `apps_total`, `apps_runs`), `timings` per
-  profile (`boot_to_ready_s`, `boot_to_android_home_s`, `unlock_seconds`),
+- `editions.tab_open` / `editions.tab_private` (Tab-Open first) —
+  per-edition verdicts reported separately: unlock/no-prompt, wrong-pass
+  (Private), offline results, persistence reboot + profile-B, shared
+  exchange, app counts (`app_verdict_counts`, `apps_total`, `apps_runs`),
+  `dex_windows` + `dex_evidence`, `renderer` / `native_bridge` /
+  `abilist` / `android_model` / `android_sdk`, `timings` per profile
+  (`boot_to_ready_s`, `boot_to_android_home_s`, `unlock_seconds`),
   `label_selection_per_boot` + `label_selection_reliable`.
 - `migration` — backup/restore methods, helper presence + cross-edition
   behaviour, recovery slot, markers after, shared keep yes/no both ways.
@@ -129,10 +153,11 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 - `checklist_map` — each Dell checklist item → lab evidence + who decides
   (lab vs user Dell).
 - `profiles.<boot>` — per-boot detail (cmdline, label evidence, timings,
-  markers, renderer, pc-profile). `apps[]` — per-app verdicts with
-  `edition` field; taxonomy unchanged: `runs`, `crash-native`,
-  `crash-other`, `install-fail`, `apk-missing`, `no-launcher`,
-  `launch-timeout`.
+  markers, renderer, pc-profile, DeX evidence). `apps[]` — per-app
+  verdicts with `edition` field (`tab_open`/`tab_private`), ordered with
+  tablet One UI Home, Samsung Notes and DeX components first; taxonomy
+  unchanged: `runs`, `crash-native`, `crash-other`, `install-fail`,
+  `apk-missing`, `no-launcher`, `launch-timeout`.
 
 ## What the lab CAN prove
 
@@ -149,16 +174,20 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 4. **Recovery slot**: second keyslot unlocks Private (lab passphrase
    values only; his real recovery passphrase is set by him, shown once,
    stored offline).
-5. **Per-edition app matrix** (21 placement.json packages, A full + B
-   spot): install method, launch, first-screen shot, logcat crash
-   classification, launch-to-first-frame seconds — separately per edition.
+5. **Per-edition Tab app matrix** (placement.json slim set from Tab bundle
+   v2, A full + B spot): install method, launch, first-screen shot, logcat
+   crash classification, launch-to-first-frame seconds — separately per
+   edition. Any Tab app needing SDK 37 is excluded honestly (spec).
 6. **Persistence survival per edition**: markers survive reboot and
    second-PC-profile boots; no-persistence leaves saved data untouched.
 7. **Migration**: Open backup → Private setup → restore → markers present;
    shared keep=yes preserves (UUID + hash), keep=no recreates empty.
-8. **Dual-OS coexistence (S26 side)**: internal NTFS hash unchanged; NTFS
+8. **Dual-OS coexistence (Tab side)**: internal NTFS hash unchanged; NTFS
    RO mount + write blocked; exFAT shared exchange; RTC UTC; fallthrough
    simulation.
+10. **DeX window mechanics at 1366×768**: freeform/multi-window attempts
+    with per-state screenshots and dumpsys-judged
+    works/partial/unavailable verdicts per edition.
 9. **Live Waydroid start** per edition: container up in live mode,
    `boot_completed`, home screenshot, identity dump (bridge, abilist, EGL
    renderer). If the container fails in live mode, journal + mount
@@ -174,7 +203,10 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 - Real MrChromebox ESC boot menu + NVRAM boot order (lab fallthrough is
   OVMF bootindex + ESP GRUB stub — simulation, labelled as such).
 - Windows-side coexistence: Windows booting intact, clock behaviour, Fast
-  Startup interaction (lab proves the S26 side only).
+  Startup interaction (lab proves the Tab side only).
+- Real DeX feel on the Dell (lab proves window-mode mechanics in QEMU at
+  1366×768; smoothness, S Pen absence and touchpad behaviour are his
+  verdict).
 - Real stick speed: QEMU storage is not USB flash. His
   `USB-SPEED-CHECK.ps1` result + on-device benchmark decide the tier; lab
   benchmark output (if the image ships one) is recorded, not a verdict.
@@ -187,12 +219,13 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 | Checklist item | Lab evidence | Decided by |
 |---|---|---|
 | ESC → USB stick (USB-A) | USB-storage boot + GRUB selection in OVMF sim | User Dell |
-| S26 home, no password prompt (Open) | OA prompt watch + home shot + timings | Lab mechanics; user feel/time |
+| Tab home, no password prompt (Tab-Open) | OA prompt watch + home shot + timings | Lab mechanics; user feel/time |
 | Hardware Works/Fails/Partly | DMI/res/renderer only | User Dell |
-| App checklist (launcher, gallery, …) | Per-edition app matrix + OA AOSP probe | Lab classification; user smoothness |
+| App checklist (launcher, gallery, …) | Per-edition Tab app matrix + OA AOSP probe | Lab classification; user smoothness |
+| DeX windows at 1366×768 | OA/PA DeX shots + dumpsys verdicts | Lab mechanics; user Dell feel |
 | Install one extra app | Install-method evidence per app | Lab path; user picks app |
 | Persistence (wallpaper/note/Wi-Fi) | OA2/OB marker survival | Lab mechanics; user repeats real |
-| Windows starts, clock correct | NTFS hash + RTC UTC (S26 side) | User Dell |
+| Windows starts, clock correct | NTFS hash + RTC UTC (Tab side) | User Dell |
 | Switch to Private (backup/setup/restore, wrong+correct pass) | Migration + PWRONG/PA + recovery slot | Lab data path; user sets passphrase |
 
 ## Android base (coordinator-verified, 19 Dec 2026)
@@ -204,10 +237,12 @@ OA2/OB/PWRONG/PB; `full` = + OD/PS/PNP/migration/FT.
 - Workflow inputs `waydroid_ota_system/vendor` + `system_type` swap
   A15↔A16 without workflow edits; build jobs map them to the base
   builder's `ANDROID_TRACK`/`WAYDROID_TYPE`.
-- All S26 APKs are arm64-native-only; ARM translation on x86 ATV builds
-  is weak (20260302 notes). Verdicts separate `crash-native`
-  (UnsatisfiedLinkError/libhoudini/libndk evidence) from `crash-other`,
-  `install-fail`, `apk-missing`, `no-launcher`, `launch-timeout`, `runs`.
+- Tab APKs (SM-X946B extraction) are arm64-native-only; ARM translation on
+  x86 ATV builds is weak (20260302 notes). Verdicts separate
+  `crash-native` (UnsatisfiedLinkError/libhoudini/libndk evidence) from
+  `crash-other`, `install-fail`, `apk-missing`, `no-launcher`,
+  `launch-timeout`, `runs`. Identity props report SM-X946B (cosmetic only;
+  no Play Integrity spoofing).
 
 ## QEMU profiles
 
@@ -234,55 +269,63 @@ graphical-prompt fallback. The method used is recorded per unlock.
 
 ## Base-image contract (LAB_MODE + EDITION; coordinator patches base)
 
-1. `build-image.sh` with `EDITION=private|open LAB_MODE=1 OUTPUT=lab`
-   produces `out/S26-Private-lab.iso` / `out/S26-Open-lab.iso`. Workflow
-   build matrix runs both editions (isolated runners), uploads artifacts
-   `cb3100-image-private` / `cb3100-image-open`; the lab job downloads
-   both. Bundle reassembly + sha256 verify in every job; build env
-   `S26_ASSET_BUNDLE=<extracted>/s26-asset-bundle` (+ `_DIR`/`S26_ASSETS_DIR`
-   compat vars). If `EDITION` support is absent, the build job fails fast
-   naming the gap.
+1. `build-image.sh` with `LAB_MODE=1 OUTPUT=lab` (workflow passes
+   `EDITION=private|open` + `TAB_EDITION=tab_private|tab_open`) produces
+   `out/Tab-Private-lab.iso` / `out/Tab-Open-lab.iso`. Workflow build
+   matrix `[tab_open, tab_private]` runs both editions (isolated runners),
+   uploads artifacts `cb3100-image-tab-open` / `cb3100-image-tab-private`;
+   the lab job downloads both. **Tab bundle v2** reassembly from
+   `cb3100/bundle-tab/part-*` + sha256 verify in every full-mode job; the
+   whole-zip hash is the `tab_bundle_sha256` workflow input — placeholder
+   default `COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256` **fails loudly** until
+   the coordinator supplies the real hash (bundle-tab README). Build env
+   `ASSET_BUNDLE=<extracted>/tab-asset-bundle` (+ `S26_ASSET_BUNDLE`
+   fallback compat vars). If `EDITION` support is absent, the build job
+   fails fast naming the gap.
 2. Per-edition GRUB: 0 kiosk (Private: `persistence
-   persistence-label=s26priv persistence-encryption=luks`; Open:
-   `persistence persistence-label=s26open`), 1 safe graphics, 2 fallback
+   persistence-label=tabpriv persistence-encryption=luks`; Open:
+   `persistence persistence-label=tabopen`), 1 safe graphics, 2 fallback
    desktop, 3 no-persistence (no persistence params).
-   `console=tty0 console=ttyS0,115200` on every entry.
+   `console=tty0 console=ttyS0,115200` on every entry. Harness accepts
+   `tab.*` cmdline params with `s26.*` fallbacks during the re-base.
 3. LAB_MODE adds: sshd + lab-only `lab/lab` (passwordless sudo),
    `CB3100_READY` serial marker at kiosk-up, adb forward guest
-   5555→Waydroid, `s26-mount-windows-ro`, `s26-lab-luks-setup
+   5555→Waydroid, `tab-mount-windows-ro`, `tab-lab-luks-setup
    private|open /dev/<part>` (lab passphrase `lab-test-only`, matching the
    workflow default), per-PC probe writing
-   `/home/s26/.local/share/s26/pc-profile.json`, stick benchmark binary.
+   `/home/tab/.local/share/tab/pc-profile.json`, stick benchmark binary.
+   (`s26-` helper/path names accepted as fallbacks.)
 4. Tailored `persistence.conf` (`/home union`, `/var/lib/waydroid union`,
-   `/var/lib/s26 bind`, `/var/lib/bluetooth bind`,
+   `/var/lib/tab bind`, `/var/lib/s26 bind`, `/var/lib/bluetooth bind`,
    `/etc/NetworkManager/system-connections bind`) — harness lab volumes
    carry the same conf.
-5. Backup helper `s26-persistence-backup` (backup/restore with sha256
-   manifest). **Known tension:** the current helper tags backups
+5. Backup helper `tab-persistence-backup` (backup/restore with sha256
+   manifest; `s26-` fallback). **Known tension:** the current helper tags backups
    per-version and refuses cross-version restore, while the edition spec
    requires Open→Private restore. The lab tries the helper first, records
    `migration.helper_cross_edition`, and carries the data-path proof with
    a lab tar; the helper policy needs a coordinator decision before the
    user's real switch.
 6. Waydroid ≥ 1.6.3, binder in host kernel, kiosk autostarts Waydroid
-   fullscreen; S26 APKs under `/usr/share/s26/apks` or supplied via
-   `apk_bundle_url` / `cb3100/apks/`.
+   fullscreen; Tab APKs under `/usr/share/tab/apks` or supplied via
+   `apk_bundle_url` / `cb3100/apks/`; app matrix from bundle
+   `placement.json` (Tab slim set).
 
 ## Screenshot inspection checklist (mandatory after every run)
 
 The lab engineer (Muse) must **personally view** returned screenshots
 with `muse.read` — job status is not evidence:
 
-**Open edition:**
-1. `OA-00-grub` / `OA-00b-after-grub` — Open menu, kiosk entry behaviour.
-2. `OA-01-kiosk`, `OA-02-waydroid-home`, `OA-90-final-home` — S26 home
+**Tab-Open edition:**
+1. `OA-00-grub` / `OA-00b-after-grub` — Tab-Open menu, kiosk entry behaviour.
+2. `OA-01-kiosk`, `OA-02-waydroid-home`, `OA-90-final-home` — Tab home
    rendered with **no password prompt anywhere** in the sequence.
 3. Each `OA-NN-<package>` — the app's real first screen; a `runs` verdict
    with a crash-dialog shot is a harness bug — flag it.
 4. `OA-03-coexistence`, `OD-04-desktop` — coexistence/desktop frames
    match their verdicts.
 
-**Private edition:**
+**Tab-Private edition:**
 5. `PA-00l-luks-prompt` — passphrase prompt frame; `PWRONG-00l-wrong-pass-1/2`
    — retry frames still locked, matching `wrong_pass_*_still_locked`.
 6. `PA-02-waydroid-home`, each `PA-NN-<package>`, `PA-90-final-home` —
@@ -290,11 +333,17 @@ with `muse.read` — job status is not evidence:
 7. `PNP-01-kiosk` — no-persistence session, no prompt frame before it.
 8. `PS-02-waydroid-home` — safe-graphics home rendered.
 
+**DeX windows (OA + PA):**
+9. `OA-dex-00-home`, `OA-dex-01-app1-freeform`, `OA-dex-02-app2-freeform`,
+   `OA-dex-03-after-drag` (and PA equivalents) — window states must match
+   the `dex_windows` verdict; a `works` verdict with fullscreen shots is a
+   harness bug — flag it. Check `logs/dex-<prof>-after.txt` freeform hits.
+
 **Migration + fallthrough:**
-9. `MO-02-waydroid-home`, `MP-02-waydroid-home`, `MP2-02-waydroid-home` —
-   home before/after migration and after keep=no.
-10. `FT-00-fallthrough` — internal-disk stub frame.
-11. Record what each shot shows in the run log; note contradictions.
+10. `MO-02-waydroid-home`, `MP-02-waydroid-home`, `MP2-02-waydroid-home` —
+    home before/after migration and after keep=no.
+11. `FT-00-fallthrough` — internal-disk stub frame.
+12. Record what each shot shows in the run log; note contradictions.
 
 ## Failure taxonomy (selected)
 
@@ -309,9 +358,11 @@ with `muse.read` — job status is not evidence:
 | Migration markers missing | MP markers_ok=0 | Backup/restore path broken — his switch path blocked |
 | Shared keep=yes changed | UUID/hash differ | Setup rewrite touched shared — keep-shared broken |
 | Container down in live mode | `live_container_started=0` | Journal evidence → coordinator full-install pivot |
-| Internal hash changed | sha256 differs | Critical: S26 wrote to Windows disk |
+| Internal hash changed | sha256 differs | Critical: Tab wrote to Windows disk |
 | NTFS write succeeds | write-blocked=0 | Critical: RO enforcement broken |
 | All apps `crash-native` | bridge empty / libhoudini errors | Swap OTA track (A15↔A16) |
+| DeX `works` but shots fullscreen | dex verdict vs shots mismatch | Harness bug — dumpsys evidence misread; flag, do not deliver |
+| Tab bundle hash placeholder | build/prep step exits naming placeholder | Coordinator supplies real `tab_bundle_sha256` (bundle-tab README) |
 
 ## How to run
 
@@ -327,10 +378,14 @@ python3 gh_lab_cb3100.py artifacts <run_id> ./runs/<run_id>
 python3 gh_lab_cb3100.py logs <run_id> ./runs/<run_id>/job.log
 ```
 
-Full mode with no URL/run inputs builds both editions from `cb3100/base/`
-(matrix) and tests them. Per-edition overrides:
-`image_url_private=… image_url_open=…`, or `image_run_id=<run>` to reuse a
-previous run's `cb3100-image-private`/`cb3100-image-open` artifacts.
+Full mode with no URL/run inputs builds both Tab editions from
+`cb3100/base/` (matrix) and tests them — **requires the real Tab bundle
+hash**: `python3 gh_lab_cb3100.py dispatch mode=full profile_matrix=full
+tab_bundle_sha256=<64-hex from cb3100/bundle-tab/README>`. Per-edition
+overrides: `image_url_tab_private=… image_url_tab_open=…`, or
+`image_run_id=<run>` to reuse a previous run's
+`cb3100-image-tab-private`/`cb3100-image-tab-open` artifacts. Smoke needs
+no bundle: `python3 gh_lab_cb3100.py dispatch mode=smoke`.
 
 ## Run log
 
@@ -345,27 +400,36 @@ previous run's `cb3100-image-private`/`cb3100-image-open` artifacts.
 | 2026-12-19 | 50457983301 | full (v2 dual-partition) | **SUPERSEDED** | As above. |
 | 2026-12-19 | 50458804368 | full (v2 dual-partition) | **SUPERSEDED / CANCELLED** | Cancelled under the edition pivot (coordinator note); no local evidence retained. |
 | 2026-12-19 08:28–08:30 | — | edition rework (v3) | harness + workflow rewritten | Two-ISO-edition lab: build matrix [private, open], per-edition suites (Open first per 08:29 decision), offline contrast, recovery slot, migration with keep=yes/keep=no, checklist_map. Full dispatch waits for base `EDITION` rework; smoke re-validates harness plumbing. |
+| 2026-12-19 08:34 | — | user pause | Dell stick build paused | User paused the Dell stick build to plan for the Galaxy Tab; coordinator instructed pause at safe checkpoint, everything preserved. No lab runs dispatched during the pause; cancelled/dual-partition runs above stay honestly labelled superseded/cancelled — none is deliverable evidence. |
+| 2026-12-19 08:35 | — | Route A chosen | Tab re-base directed | User chose Route A: Tab S12 Ultra software (SM-X946B, X946BXXS3AZL3) on the Dell stick, free; editions renamed Tab-Private.iso (tabpriv) / Tab-Open.iso (tabopen); S26 remains A56-only. Spec `Tab-Universal-USB-Spec-19Dec2026.md` supersedes the S26 stick spec. |
+| 2026-12-19 08:37+ | — | Tab re-base (v4) | harness + workflow rewritten | Editions/labels/artifacts renamed to Tab (verdict keys `editions.tab_open`/`editions.tab_private`); bundle reassembly moved to `cb3100/bundle-tab/part-*` with `tab_bundle_sha256` input (placeholder fails loudly); Open-first order kept; DeX window tests at 1366×768 added (OA+PA); Tab app ordering (Home/Notes/DeX first); per-edition renderer/bridge/abilist recorded. Smoke re-validates harness; **full dispatch waits for Tab bundle v2 + base Tab rename (coordinator dispatches)**. |
 
 ## Open items / blockers
 
-- **Base `EDITION` rework** (`EDITION=private|open`, `S26-Private-lab.iso`
-  / `S26-Open-lab.iso`, per-edition GRUB 0–3): coordinator/base-owned, in
+- **Base Tab rename** (`Tab-Private-lab.iso` / `Tab-Open-lab.iso` under
+  LAB_MODE, `ASSET_BUNDLE` env with `S26_ASSET_BUNDLE` fallback, per-edition
+  GRUB 0–3 with tabpriv/tabopen labels): coordinator/base-owned, in
   parallel. Until it lands, full dispatch fails fast at the build job
-  naming the gap (or dispatch with `image_url_private`/`image_url_open`).
-  Lab harness is ready and records each base gap by name
-  (`pc_profile_present=0`, `benchmark=absent`, helper presence, ssh user).
+  naming the gap (or dispatch with
+  `image_url_tab_private`/`image_url_tab_open`). Lab harness is ready and
+  records each base gap by name (`pc_profile_present=0`,
+  `benchmark=absent`, helper presence, ssh user).
+- **Tab bundle v2** (`cb3100/bundle-tab/part-*` + README with whole-zip
+  sha256): coordinator supplies. The workflow `tab_bundle_sha256` input
+  default is the placeholder `COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256` —
+  every full-mode bundle step fails loudly while it is in place. App
+  matrix comes from the bundle `placement.json` (Tab slim set).
 - **Backup helper cross-edition policy**: current
   `s26-persistence-backup.sh` refuses cross-version restore; the spec's
   switch path requires Open→Private restore. Coordinator decision needed
   (allow cross-edition restore with warning, or edition-aware retag);
   lab records the behaviour either way.
 - **Base in repo**: in-workflow builds need `cb3100/base/` pushed to the
-  repo (coordinator-owned). Asset bundle IS in repo
-  (`cb3100/bundle/part-00..17`, sha256
-  `ff2618adf12f79683335c2306cc46df8c8810b62c04f27632e628d8b10fe90d3`):
-  all jobs reassemble + verify per-part and whole-zip hashes; builds get
-  `S26_ASSET_BUNDLE`; the lab derives the app list + APK map from
-  `placement.json` (21 packages).
+  repo (coordinator-owned). The old S26 asset bundle
+  (`cb3100/bundle/part-00..17`) is superseded for this lab by Tab bundle
+  v2 in `cb3100/bundle-tab/` (coordinator pushes parts + README hash);
+  builds get `ASSET_BUNDLE` (+ `S26_ASSET_BUNDLE` fallback); the lab
+  derives the app list + APK map from `placement.json`.
 - ARM translation weakness on x86 ATV builds: expect `crash-native`
   verdicts; A15↔A16 OTA swap is the first lever.
 - User-side gates (not lab blockers): audio Steps 1–5, USB speed check,
