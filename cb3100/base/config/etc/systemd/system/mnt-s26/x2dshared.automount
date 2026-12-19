@@ -1,6 +1,6 @@
 [Unit]
-Description=Automount S26 shared exFAT partition at /mnt/s26-shared
-ConditionPathExists=/dev/disk/by-label/S26-SHARED
+Description=Automount Tab shared exFAT partition at /mnt/s26-shared
+ConditionPathExists=/dev/disk/by-label/TAB-SHARED
 
 [Automount]
 Where=/mnt/s26-shared
