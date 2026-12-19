@@ -789,6 +789,10 @@ EOF
 #!/bin/sh
 set -e
 systemctl enable greetd.service
+# greetd owns VT1; live-config's autologin getty on tty1 fights it for
+# the VT and greetd exits in a start-limit loop (lab run 50534525504:
+# greetd failed start-limit-hit, tty1 showed getty shell). Mask it.
+systemctl mask getty@tty1.service autovt@tty1.service || true
 systemctl enable waydroid-container.service || true
 systemctl enable s26-sof-runtime-pm.service
 systemctl enable s26-firstboot.service
