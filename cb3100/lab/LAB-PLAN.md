@@ -1,6 +1,6 @@
-# cb3100 Lab Plan — Dell Chromebook 3100 S26 Build
+# cb3100 Lab Plan — S26 Universal USB (Dell Chromebook 3100)
 
-Lab-test engineering for the S26-on-Chromebook build (user: Omotoso Omotayo
+Lab-test engineering for the S26 universal-USB build (user: Omotoso Omotayo
 Olawande). This VM has no `/dev/kvm`, no Docker, no QEMU, so all boot testing
 runs on GitHub Actions public runners (KVM available) in the public repo
 `ola1de/android-emulator-lab`, driven through the `custom.github` PAT
@@ -8,242 +8,262 @@ Contents/Actions API. The PC S26 builder shares that repo under `s26/` +
 `s26-laptop-test`; this lab owns `cb3100/` + `cb3100-lab` only and never
 overwrites their files (enforced in `gh_lab_cb3100.py`).
 
-Files in this directory:
+Design inputs folded in (all 19 Dec 2026): WayDroid-ATV Android base
+coordinator findings; Universal USB spec
+(`S26-Universal-USB-Spec-19Dec2026.md`); user decisions — LUKS-encrypted
+persistence, **two versions on one stick (S26 Private + S26 Open)**,
+dual-OS coexistence (Windows stays internal).
 
 | File | Repo path | Role |
 |---|---|---|
-| `cb3100-lab.yml` | `.github/workflows/cb3100-lab.yml` | GitHub Actions workflow (pushed LAST) |
-| `lab-test.sh` | `cb3100/lab/lab-test.sh` | In-runner test driver (QEMU boot, shots, per-app verdicts) |
+| `cb3100-lab.yml` | `.github/workflows/cb3100-lab.yml` | Workflow: build-image job + lab job (pushed LAST) |
+| `lab-test.sh` | `cb3100/lab/lab-test.sh` | In-runner driver: profile matrix, LUKS driving, verdicts |
 | `gh_lab_cb3100.py` | `cb3100/lab/gh_lab_cb3100.py` | Local driver: push / dispatch / runs / artifacts / logs |
 | `LAB-PLAN.md` | `cb3100/lab/LAB-PLAN.md` | This plan |
 
-## What the lab proves vs what it cannot
+## The two-version stick (what the lab must prove)
 
-### The lab CAN prove (QEMU/KVM evidence)
+One stick, shared read-only core squashfs, two persistence personas:
 
-1. **The image boots under UEFI** — GRUB/boot frames via QEMU monitor
-   screendump, kernel + boot markers on the serial log.
-2. **The Linux kiosk comes up** — non-blank Wayland session frame at
-   1366×768, `CB3100_READY` serial marker and/or ssh reachability, Linux
-   inventory (kernel, session processes, binder nodes, GL renderer).
-3. **Waydroid starts and Android boots** — `sys.boot_completed=1`, Waydroid
-   home screenshot (adb screencap, QEMU screendump fallback), Android
-   identity dump (build, SDK, fingerprint).
-4. **Per-Samsung-app verdicts** — for each app: installed (and by which
-   method), launched, first-screen screenshot, crash lines from logcat,
-   classified verdict (see taxonomy below).
-5. **ARM-translation health on x86_64** — native bridge
-   (`ro.dalvik.vm.native.bridge`), abilist, and whether crashes carry
-   translation/native-lib evidence. This is the single biggest risk for
-   arm64-only Samsung APKs, and the lab isolates it per app.
-6. **Renderer path actually used** — `ro.hardware.egl` + SurfaceFlinger GLES
-   line, so llvmpipe/swiftshader fallbacks are visible, never assumed.
+- **S26 Private** — LUKS2 persistence, inner ext4 label **`s26priv`**,
+  passphrase at boot. GRUB entry 1 (`persistence-label=s26priv
+  persistence-encryption=luks`).
+- **S26 Open** — plain ext4 persistence, label **`s26open`**, no prompt.
+  GRUB entry 0 (`persistence-label=s26open`).
+- **exFAT shared** — unencrypted bridge, labelled not-private; the only
+  intended cross-visibility between personas.
+- No-persistence entry (4) boots fresh without unlocking Private.
+  Safe-graphics entry (2) uses Open persistence in the lab matrix.
+- Default capacity split Private 28 GB / Open 20 GB / Shared 8 GB is
+  **pending user choice**; lab volumes are 6 G/6 G/1 G — isolation
+  mechanics are proven at lab sizes, capacity is not.
 
-### The lab CANNOT prove (only the user's live-USB test on the real Fleex proves)
+`verdicts.json` carries a `two_version` section:
+`private_unlock_ok`, `wrong_pass_no_fallback`, `open_no_prompt`,
+`isolation_private_to_open`, `isolation_open_to_private`,
+`shared_bridge_ok`, `nopersist_no_unlock`, `survives_reboot_private/open`,
+`survives_profile_b_private/open`, `unlock_seconds`,
+`label_selection_reliable` (+ per-boot label evidence). Isolation markers:
+Linux home file + Android `/sdcard` and `/data/local/tmp` files + dummy
+Wi-Fi connection, distinct tokens per persona.
 
-- **Audio** — SOF/DA7219/MAX98357A codec behaviour, speakers, mic, jack.
-  QEMU has no Fleex audio topology; the separate SOF driver work is the
-  reference, not this lab.
-- **Wi-Fi / Bluetooth** — QEMU user-net + virtio-net says nothing about the
-  Chromebook's radio, firmware blobs, or rfkill behaviour.
-- **Sleep / suspend / resume, lid events, brightness keys, battery/ACPI.**
-- **Touchpad, touchscreen, keyboard matrix, function keys** — QEMU input is
-  synthetic; real Elan touchpad behaviour needs the device.
-- **Real GPU performance** — Gemini Lake UHD 600 with real drivers vs QEMU
-  virtio-gpu + llvmpipe are different worlds. The lab proves correctness of
-  the software path, not frame rates.
-- **Boot from the internal eMMC / MrChromebox firmware quirks** — OVMF
-  approximates UEFI boot; the hare-splash firmware on the device is ground
-  truth.
-- **Thermals, throttling, 16 GB storage wear, long-run stability.**
+**Persistence-label mechanism verdict:** every boot records
+`/proc/cmdline` label param + mounted persistence source device + its
+blkid label (`logs/label-evidence-<profile>.txt`). If live-boot selects
+the wrong partition on any boot, `label_selection_reliable=0` with that
+evidence attached — pivot candidates are separate system partitions or
+full-install two roots. The harness never silently works around a
+selection failure.
 
-Rule: a green lab run means "ready for the user's live-USB test", never
-"done". The user's screen on the real Chromebook is the verdict, exactly as
-with his phone checks on other projects.
+## Profile matrix (same stick moved between "PCs")
+
+| Profile | Hardware | GRUB | Persistence | Proves |
+|---|---|---|---|---|
+| A | Fleex-class: Dell Chromebook 3100 DMI, 4 GB, 2 vCPU, virtio-gpu 1366×768 | 1 Private | s26priv LUKS | Unlock, live Waydroid, app sweep, coexistence, timings |
+| OP | A hardware | 0 Open | s26open | No prompt, Private invisible + LUKS sealed, Open markers |
+| B | Second-PC sim: HP DMI, 8 GB, 4 vCPU qemu64, std VGA 1920×1080, other MAC | 1 Private | s26priv | Private portability, pc-profile distinct |
+| OPB | B hardware | 0 Open | s26open | Open portability |
+| A2 | A hardware | 1 Private | s26priv | Wrong passphrase → retry, still locked, no Open fallback; correct → Private data survives reboot |
+| OP2 | A hardware | 0 Open | s26open | Open reboot survival |
+| NP | A hardware | 4 No-persistence | none (both attached) | No prompt, Private locked/unmounted, fresh state |
+| A3 | A hardware | 1 Private | s26priv | Data intact after NP; Open still invisible |
+| S | B hardware | 2 Safe graphics | s26open | Software-rendering path reaches home |
+| FT | A hardware, USB absent | — | — | Firmware fallthrough to internal disk stub |
+
+Both persistence volumes + exFAT shared + Windows-like internal disk ride
+along on every S26 boot, as on the real stick/PC. Boot device is USB
+mass storage (xHCI) by default — the stick boot path itself is under test.
+
+**Second-PC honesty:** B/OPB are QEMU simulations (DMI/hardware change).
+The real second-PC test is the user's ProBook; lab results say
+"simulation" and never claim otherwise.
+
+## What the lab CAN prove
+
+1. **Live-mode boot**: UEFI → GRUB entry selection (sendkey, verified via
+   `/proc/cmdline`) → squashfs + overlay mounts, persistence mounted from
+   the correct labelled volume, `CB3100_READY` serial marker / ssh.
+2. **Live Waydroid start**: container up in live mode, `boot_completed`,
+   home screenshot, identity dump (bridge, abilist, EGL renderer). If the
+   container fails in live mode, container journal + mount evidence is
+   captured for the coordinator's full-install pivot decision — the
+   harness never silently switches to installed mode.
+3. **LUKS behaviour**: correct-pass unlock, wrong-pass retry with no
+   fallback, unlock seconds on the Fleex-class profile (argon2id,
+   iter-time 2000 ms; runner CPU ≠ Fleex CPU — KDF seconds will differ on
+   the device), no-persistence boot without unlocking.
+4. **Two-version isolation**: persona markers invisible across personas
+   (Linux + Android), LUKS sealed during Open (no mapper; wrong-pass
+   unlock attempt fails), shared bridge readable both ways by design.
+5. **Persistence survival**: markers survive reboot and second-PC-profile
+   boots, per version; no-persistence boot leaves saved data untouched.
+6. **Per-app verdicts** (profile A sweep, B spot-check): install method
+   (`waydroid app install` tried first, `adb install` fallback), launch,
+   first-screen shot, logcat crash classification, launch-to-first-frame
+   seconds.
+7. **Dual-OS coexistence (S26 side)**: internal NTFS disk hash unchanged
+   across full sessions; NTFS read-only mount works and writes are
+   blocked; exFAT shared visible at `/mnt/s26-shared` with exchange file
+   surviving reboot; RTC in UTC (`timedatectl`); boot fallthrough
+   simulation with USB absent.
+8. **Timings**: boot→ready, boot→Android home, per-app
+   launch→first-frame, unlock seconds — all measured, per profile, with
+   the llvmpipe/runner-CPU caveat recorded in `verdicts.json`.
+
+## What the lab CANNOT prove (user's Dell/ProBook tests decide)
+
+- Fleex hardware: SOF audio (speakers/mics/jack), Wi-Fi/Bluetooth radios,
+  sleep/resume, lid, brightness, touchpad/keyboard matrix, webcam,
+  battery/ACPI, real UHD 600 GPU performance.
+- Real MrChromebox NVRAM boot order and ESC-menu behaviour (lab fallthrough
+  is OVMF bootindex + an ESP GRUB stub — simulation, labelled as such).
+- Windows-side coexistence: Windows booting intact after S26 sessions,
+  Windows clock behaviour, Fast Startup interaction (lab proves the S26
+  side only: UTC RTC + untouched NTFS hash).
+- Real stick speed: QEMU storage is not USB flash. Stick speed tier comes
+  from the user's 64 GB stick check + on-device benchmark; lab benchmark
+  output (if the image ships one) is recorded but not a stick verdict.
+- Tier 3 PCs (ARM, 32-bit, USB-boot-locked) cannot boot — unprovable and
+  out of scope. Lab profiles simulate Tier 1/2 x86_64 UEFI PCs only.
+  **Never read a lab pass as "works on any PC".**
 
 ## Android base (coordinator-verified, 19 Dec 2026)
 
-- **WayDroid-ATV REGULAR builds**, not official Waydroid A13.
-- Primary: **A16-QPR2 `lineage-23.2-20260717` VANILLA x86_64** (1.10 GB),
-  OTA `https://waydroid-atv.github.io/ota/a16-qpr2/system` +
-  `/vendor`; needs **Waydroid ≥ 1.6.3**.
-- Secondary candidate: their **A15 regular build (SDK 35)**.
-- The workflow takes `waydroid_ota_system`, `waydroid_ota_vendor`, and
-  `system_type` (VANILLA|GAPPS) as inputs, so A15↔A16 swaps need no
-  workflow edit. `verdicts.json` always records which base was tested.
-- **All S26 APKs are arm64-native-only.** WayDroid-ATV's 20260302 notes warn
-  ARM support on x86 builds is poor (A14 was better). Expect translation
-  failures; the taxonomy below separates them from ordinary crashes.
-- Install path: try `waydroid app install` over ssh first (20260717 claims
-  the integration is fixed with Waydroid ≥ 1.6.3; an older ATV build had it
-  broken), fall back to `adb install`. The method that worked is recorded
-  per app — that itself is a finding about the base.
+- WayDroid-ATV REGULAR builds. Primary: A16-QPR2
+  `lineage-23.2-20260717` VANILLA x86_64, OTA
+  `https://waydroid-atv.github.io/ota/a16-qpr2/system` + `/vendor`,
+  Waydroid ≥ 1.6.3. Secondary: A15 regular (SDK 35).
+- Workflow inputs `waydroid_ota_system/vendor` + `system_type` swap
+  A15↔A16 without workflow edits; the build job maps them to the base
+  builder's `ANDROID_TRACK`/`WAYDROID_TYPE`.
+- All S26 APKs are arm64-native-only; ARM translation on x86 ATV builds
+  is weak (20260302 notes). Verdicts separate `crash-native`
+  (UnsatisfiedLinkError/libhoudini/libndk evidence) from `crash-other`,
+  `install-fail`, `apk-missing`, `no-launcher`, `launch-timeout`, `runs`.
 
-## QEMU hardware profile (mirrors the device)
+## QEMU profiles
 
-| Parameter | Value | Why |
+| | A (Fleex-class) | B (second-PC sim) |
 |---|---|---|
-| Machine | `q35,accel=kvm` | Modern PCIe topology; KVM on GH runners |
-| CPU | `host` (fallback `qemu64`) | Fastest; guest is x86_64 either way |
-| RAM | 4096 MB | Device has 4 GB — memory pressure must match reality |
-| vCPUs | 4 | Gemini Lake Celeron N4020 is 2C/2T; 4 vCPUs keeps lab snappy without hiding RAM limits (note the difference when judging smoothness) |
-| Display | 1366×768 guest mode | Device panel resolution; kiosk + Waydroid must fit it |
-| GPU | `virtio-gpu-pci` (non-GL), fallback `std` | Closest headless-safe path to a real virtio-gpu stack; screendump works with `-display none` via pixman. `virtio-gpu-gl`/virgl needs an EGL host context headless runners don't reliably provide, so the guest renders via llvmpipe/swiftshader — recorded, not assumed |
-| Firmware | OVMF pflash (BIOS fallback) | Mirrors the MrChromebox UEFI Full ROM boot on the device |
-| Net | user-mode, hostfwd 2222→22, 5555→5555 | ssh + adb into the guest without tap/bridge privileges |
-| Disk | qcow2 overlay over the source image | Source image never mutated; reruns start clean |
-| Serial | `console=ttyS0` → `serial.log` | Kernel + `CB3100_READY` marker evidence |
-| Monitor | unix socket | `screendump` for Linux-side frames |
+| RAM / vCPU | 4 GB / 2 | 8 GB / 4 |
+| CPU | host | qemu64 (distinct model; perf caveat noted) |
+| GPU / display | virtio-gpu-pci 1366×768 | std VGA 1920×1080 |
+| DMI | Dell Inc. / Chromebook 3100 | HP / HP ProBook 450 G8 |
+| MAC | 52:54:00:cb:31:0a | 52:54:00:cb:31:0b |
+| Firmware | OVMF pflash | OVMF pflash |
+| Boot | USB storage (xHCI), bootindex 0 | same stick |
+| Net | user-mode hostfwd 2222→22, 5555→5555 | same |
 
-Screenshot split: **QEMU screendump** for Linux-side frames (GRUB, kiosk),
-**`adb exec-out screencap`** for Android-side frames (Waydroid home, app
-first-screens), each falling back to the other when one path is down.
+virtio-gpu-pci (non-GL) is the headless-safe GPU path; virgl needs an EGL
+host context runners don't reliably provide, so guests render via
+llvmpipe/swiftshader — recorded per profile (`ro.hardware.egl`,
+SurfaceFlinger GLES), never assumed. Screenshots: QEMU screendump for
+Linux frames, `adb exec-out screencap` for Android frames, each with the
+other as fallback. Serial is a socket chardev with logfile, so the
+harness can both read boot markers and answer the initramfs LUKS prompt
+(`/dev/console` is ttyS0 per the base GRUB line); sendkey typing is the
+graphical-prompt fallback. The method used is recorded per unlock.
 
-## Harness flow
+## Base-image contract (LAB_MODE; coordinator patches base)
 
-```
-dispatch (mode=smoke|full)
-  → KVM on, disk freed, qemu+tools installed
-  → image obtained:
-      smoke: stock Debian live ISO (cached)
-      full:  image_url → image_artifact → cb3100/base/build-image.sh
-  → lab-test.sh:
-      QEMU headless (monitor socket + serial log)
-      00-grub-boot, 00b-boot-progress        (QEMU screendump)
-      wait: CB3100_READY | ssh up | non-blank frame   (≤ ~8 min)
-      01-linux-kiosk                          (QEMU screendump + variance)
-      smoke ends → verdicts.json (smoke_pass)
-      full:
-        Linux inventory over ssh (waydroid status, binder, GL)
-        Waydroid adb: direct 5555 → ssh IP → tunnel 5556   (≤ 10 min)
-        Android identity (bridge, abilist, EGL, SurfaceFlinger)
-        02-waydroid-home                      (adb screencap)
-        per app: install (waydroid→adb) → launch → 8s → pid/logcat/shot
-        90-final-home, full logcat dump
-      verdicts.json (per-app verdicts + counts + provenance)
-  → artifacts: cb3100-results-<mode>-<run_id>  (shots/ logs/ verdicts.json)
-```
+1. ISO-hybrid live image in `cb3100/base/out/` when built in-workflow;
+   build consumes `LAB_MODE=1 LAB_TWO_VERSION=1 ANDROID_TRACK
+   WAYDROID_TYPE S26_LAB_LUKS_PASSPHRASE` + OTA env.
+2. GRUB entries with **label params**: 0 Open
+   (`persistence persistence-label=s26open`), 1 Private
+   (`persistence persistence-label=s26priv persistence-encryption=luks`),
+   2 Safe graphics, 3 Fallback desktop, 4 No-persistence (no persistence
+   params). `console=tty0 console=ttyS0,115200` on every entry.
+3. LAB_MODE adds: sshd + lab-only `lab/lab` (passwordless sudo),
+   `CB3100_READY` serial marker at kiosk-up, adb forward guest
+   5555→Waydroid, `s26-mount-windows-ro` NTFS-RO helper, per-PC probe
+   writing `/home/s26/.local/share/s26/pc-profile.json` (hardware,
+   display, `rtc_mode`, stick speed tier), stick benchmark binary.
+4. Waydroid ≥ 1.6.3, binder in host kernel, kiosk autostarts Waydroid
+   fullscreen; S26 APKs under `/usr/share/s26/apks` or supplied via
+   `apk_bundle_url` / `cb3100/apks/`.
+5. The harness creates its own lab persistence volumes (s26open plain,
+   s26priv LUKS2/argon2id, ephemeral lab passphrase) and the Windows-like
+   internal disk (GPT: ESP GRUB stub + real NTFS `WINDOWS` with markers)
+   and exFAT `S26SHARED` disk, so evidence does not depend on base-side
+   provisioning. LAB_MODE provisioning of both test partitions is
+   compatible but not required by the harness.
 
-Timeouts: job ≤ 120 min, test step ≤ 100 min, per-app work bounded
-(install ≤ 300 s, launch settle 8 s). Per-app failures never kill the run
-(`set -uo pipefail`, no `set -e` around expected failures).
-
-### Base-image contract (what `build/base/build-image.sh` must produce)
-
-The base build is designed in parallel; the harness accepts any image that
-meets this contract, via URL, artifact, or in-repo build:
-
-1. UEFI-bootable disk image (qcow2/raw/img) or ISO; image left under
-   `cb3100/base/out/` when built in-workflow.
-2. GRUB kernel line includes `console=ttyS0,115200`.
-3. Prints `CB3100_READY` to the serial console when the kiosk session is up
-   (absence is tolerated — ssh/adb/frame fallbacks apply — but presence
-   makes boot verdicts unambiguous).
-4. sshd on guest port 22; lab-only account `lab` / `lab`, passwordless
-   sudo. Lab-only: ephemeral QEMU guest on a public runner, never a real
-   account.
-5. Waydroid ≥ 1.6.3; container adb reachable via guest 5555 forward or
-   discoverable from `waydroid status`.
-6. Wayland kiosk autostarts Waydroid fullscreen at 1366×768; host kernel
-   has binder (`/dev/binderfs` or `/dev/binder`) for Waydroid.
-7. Build consumes `WAYDROID_OTA_SYSTEM`, `WAYDROID_OTA_VENDOR`,
-   `SYSTEM_TYPE` env vars (the workflow passes the dispatch inputs).
-
-## Verdict taxonomy
-
-### Run-level (`verdicts.json` top level)
-
-| Field | Meaning |
-|---|---|
-| `harness` | `qemu-started` / `smoke-complete` / `full-complete` / `full-waydroid-failed` / `fatal-*` |
-| `boot_ok`, `boot_evidence` | Linux boot proven, and by what (serial marker / ssh / frame) |
-| `smoke_pass` | Smoke mode only: QEMU booted Linux to a real frame |
-| `waydroid_ok`, `adb_target` | Android reachable, and via which adb path |
-| `native_bridge`, `abilist` | ARM-translation provenance for the tested base |
-| `verdict_counts` | Per-verdict app tallies |
-
-### Per-app
-
-| Verdict | Meaning | Typical next step |
-|---|---|---|
-| `runs` | Installed/preinstalled, launched, process alive, no FATAL in window | Screenshot review; deeper interaction test later |
-| `crash-native` | Died with translation/native-lib evidence (`UnsatisfiedLinkError`, `libhoudini`, `libndk`, dlopen/ELF errors) | Base/translation problem — try the other ATV build (A15 vs A16) or accept the app as unsupported on x86 |
-| `crash-other` | FATAL EXCEPTION without native evidence (framework, permission, resource, missing Samsung service…) | Read the app logcat; may need framework jars/permissions from the S26 harvest |
-| `install-fail` | APK present, install rejected (SDK/ABI/signature) | Check `INSTALL_FAILED_*` in the log; ABI fails confirm the arm64-only risk |
-| `apk-missing` | No APK supplied and not preinstalled | Supply the APK (bundle URL or `cb3100/apks/`) — not a device finding |
-| `no-launcher` | Installed, no LAUNCHER activity | Service/widget app; test via its real entry point or drop from the set |
-| `launch-timeout` | Start issued, process never appeared, no crash lines | Slow first-run under llvmpipe, or silent death; check full logcat + shot |
-
-### Failure taxonomy (harness level)
-
-| Failure | Signature | Response |
-|---|---|---|
-| No image | `fatal-no-image` | Supply `image_url` / artifact / base build |
-| QEMU won't start | `fatal-qemu-start`, qemu.log tail | Check GPU/CPU fallback chain in the log; KVM perms step |
-| Black frames | screendump variance ≈ 0 | Display device or guest modeset issue; try `qemu_gpu=std` |
-| Linux boots, no ssh/adb | `boot_ok=1`, `waydroid_ok=0` | Base-image contract gap (sshd/adb forward/marker) |
-| Waydroid container down | `full-waydroid-failed` | Linux inventory: binder nodes, `waydroid status`, session logs |
-| Android boots, all apps `crash-native` | bridge empty or libhoudini errors | Translation absent/broken in this base — swap OTA inputs |
-| Mass `install-fail` (ABI) | `INSTALL_FAILED_NO_MATCHING_ABIS` | Confirms arm64-only set needs working translation |
+Known base gaps at harness-v2 time (checked 19 Dec 2026): base
+`grub.cfg` has no `persistence-label` params yet and `build-image.sh`
+has no LAB_MODE/s26-probe/benchmark — coordinator patch in progress.
+Until the label params land, full runs will produce label-selection
+failure evidence (by design, item 7 above), and ssh-dependent checks
+degrade to serial/frame evidence. The harness records each gap by name
+(`pc_profile_present=0`, `benchmark=absent`, ssh user used, mount method)
+rather than failing silently.
 
 ## Screenshot inspection checklist (mandatory after every run)
 
-The lab engineer (Muse) must **personally view** the returned screenshots —
-a green job status is not evidence. After downloading artifacts:
+The lab engineer (Muse) must **personally view** returned screenshots
+with `muse.read` — job status is not evidence:
 
-1. Unzip `cb3100-results-*.zip`; open each PNG with `muse.read`
-   (image inspection) — never judge from filenames or file sizes alone.
-2. `00-grub-boot` — GRUB/UEFI frame present, correct boot entry, no error text.
-3. `01-linux-kiosk` — kiosk session visible (not a bare TTY, not black),
-   1366×768 framing sane, no desktop clutter leaking outside the kiosk.
-4. `02-waydroid-home` — Android home/launcher rendered, S26 identity
-   (wallpaper, icons) as expected, no setup wizard blocking.
-5. Each `NN-<package>` — the app's real first screen (not a crash dialog,
-   not a blank window, not the previous app). Cross-check against its
-   verdict: a `runs` verdict with a crash-dialog screenshot is a harness
-   bug — flag it, don't ship the verdict.
-6. `90-final-home` — system still healthy after the app sweep.
-7. Record what each shot actually shows in the run log below; note any
-   shot that contradicts its verdict.
+1. `A-00-grub` / `*-00b-after-grub` — correct menu/entry behaviour.
+2. `*-00l-luks-prompt`, `*-00l-wrong-pass` — prompt + retry frames match
+   the recorded unlock story.
+3. `*-01-kiosk` — kiosk session, not a bare TTY or black frame.
+4. `*-02-waydroid-home` — S26 home rendered, no wizard blocking.
+5. Each `A-NN-<package>` — the app's real first screen; a `runs` verdict
+   with a crash-dialog shot is a harness bug — flag it.
+6. `OP-90-open-home`, `A-90-final-home`, `A-03-coexistence`,
+   `FT-00-fallthrough` — persona/coexistence/fallthrough frames match
+   their verdicts.
+7. Record what each shot shows in the run log; note contradictions.
+
+## Failure taxonomy (selected)
+
+| Failure | Signature | Response |
+|---|---|---|
+| Frame stuck at GRUB | settled hash == GRUB hash | GRUB driving/timing fault (v1 smoke bug) |
+| Label selection wrong | mounted label ≠ expected | Pivot evidence: separate system partitions / two roots |
+| LUKS unlock unconfirmed | no persistence mount after submit | Serial/frame evidence; prompt-path (serial vs sendkey) review |
+| Wrong pass boots something | ready/ssh after wrong pass | Critical: fallback bug — stop, escalate |
+| Isolation leak | other token in home/Android | Critical: persona separation broken |
+| Container down in live mode | `live_container_started=0` | Journal evidence → coordinator full-install pivot |
+| Internal hash changed | sha256 differs | Critical: S26 wrote to Windows disk |
+| NTFS write succeeds | write-blocked=0 | Critical: RO enforcement broken |
+| All apps `crash-native` | bridge empty / libhoudini errors | Swap OTA track (A15↔A16) |
 
 ## How to run
 
 ```bash
 cd ~/workspace/s26-port/chromebook-3100/build/lab
-
-python3 gh_lab_cb3100.py test                 # repo access (read-only)
-python3 gh_lab_cb3100.py push-harness         # scripts first, workflow LAST
-python3 gh_lab_cb3100.py dispatch mode=smoke  # harness proof
-python3 gh_lab_cb3100.py runs                 # find the run ID
+python3 gh_lab_cb3100.py test
+python3 gh_lab_cb3100.py push-harness        # scripts first, workflow LAST
+python3 gh_lab_cb3100.py dispatch mode=smoke
+python3 gh_lab_cb3100.py dispatch mode=full profile_matrix=full \
+  apk_bundle_url=<url>   # or rely on cb3100/base build job + cb3100/apks
+python3 gh_lab_cb3100.py runs
 python3 gh_lab_cb3100.py status <run_id>
 python3 gh_lab_cb3100.py artifacts <run_id> ./runs/<run_id>
 python3 gh_lab_cb3100.py logs <run_id> ./runs/<run_id>/job.log
-
-# Full run once a base image exists:
-python3 gh_lab_cb3100.py dispatch mode=full \
-  image_url=<url> apk_bundle_url=<url> \
-  waydroid_ota_system=https://waydroid-atv.github.io/ota/a16-qpr2/system \
-  waydroid_ota_vendor=https://waydroid-atv.github.io/ota/a16-qpr2/vendor \
-  system_type=VANILLA app_list=default
 ```
 
 ## Run log
 
 | Date (WAT) | Run ID | Mode | Result | Evidence / notes |
 |---|---|---|---|---|
-| 2026-12-19 | — | repo check | access OK | `test`: repo 200, public, `main`; workflows: `emulator.yml`, `s26-laptop-test` (PC builder, untouched); `cb3100/` did not exist — namespace free. Recent runs all `s26-laptop-test` (latest seen: 50454224916 in_progress at check time). |
-| _smoke run pending — filled after dispatch_ | | | | |
+| 2026-12-19 07:35 | 50455145535 | smoke (v1) | job success, **smoke evidence INVALID** | Personal shot inspection: all 4 PNGs identical (md5 df1b5a35…) — Debian 13 GRUB menu, Linux never booted. v1 accepted a non-blank GRUB frame as boot proof and never pressed Enter. Screendump plumbing itself proven (real GRUB frame captured). Fixed in v2: GRUB sendkey driving + frame-progression pass criteria (settled hash ≠ GRUB hash) + USB boot path. v1 `smoke_pass=1` is retracted. |
+| 2026-12-19 | — | repo check | access OK | Repo public, `main`; workflows `emulator.yml`, `s26-laptop-test` (PC builder, untouched); `cb3100/` was free. |
+| _v2 smoke pending_ | | | | |
 
 ## Open items / blockers
 
-- Base image build (`build/base/build-image.sh`) is being designed in
-  parallel and does not exist yet — full mode is blocked on it (or on an
-  `image_url`); smoke mode is unblocked.
-- Samsung APK bundle: full-mode app verdicts need APKs via
-  `apk_bundle_url` or `cb3100/apks/` in the repo. The PC builder's harvest
-  produces the same APK set under `s26/assets/apks/` in workflow artifacts
-  (`s26-core-apks`) — a bundle can be assembled from there without touching
-  their paths.
-- ARM translation on WayDroid-ATV x86 builds is the known-weak point;
-  expect `crash-native` verdicts on the first full run. A15 vs A16 OTA swap
-  is the first lever.
+- **Base LAB_MODE patch** (label params in GRUB, sshd/lab account,
+  `CB3100_READY`, adb forward, s26-probe/pc-profile, benchmark,
+  `s26-mount-windows-ro`, both-partition provisioning): coordinator-owned;
+  full-matrix verdicts that depend on ssh/pc-profile stay `unproven`
+  until it lands. Harness is ready and records each gap by name.
+- **Base in repo**: in-workflow builds need `cb3100/base/` pushed to the
+  repo (base agent/coordinator action; lab driver refuses non-`cb3100/`
+  paths but base push is outside the lab remit). Until then dispatch
+  full mode with `image_url`/`image_artifact`.
+- **APK bundle**: full app sweep needs APKs via `apk_bundle_url` or
+  `cb3100/apks/` (PC builder's `s26-core-apks` artifact is a source).
+- ARM translation weakness on x86 ATV builds: expect `crash-native`
+  verdicts; A15↔A16 OTA swap is the first lever.
