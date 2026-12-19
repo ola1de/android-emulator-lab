@@ -1,4 +1,4 @@
-S26 is running in safe-graphics (software rendering) mode on this PC.
+Tab is running in safe-graphics (software rendering) mode on this PC.
 
 Why: this PC's graphics could not be used for hardware-accelerated
 Android rendering (for example an NVIDIA-only PC, or the safe-graphics
@@ -8,5 +8,6 @@ apps, data, Wi-Fi and files — works the same.
 
 What you can do:
 - If this PC also has Intel or AMD integrated graphics, reboot and pick
-  "S26 Universal (kiosk)"; S26 will use the integrated GPU automatically.
+  the normal Tab kiosk entry for your edition; Tab will use the
+  integrated GPU automatically.
 - Keep this mode if the normal entry shows a black or garbled screen.
