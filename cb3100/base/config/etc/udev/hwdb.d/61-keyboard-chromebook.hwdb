@@ -1,0 +1,26 @@
+# Chromebook top-row mapping (layout 1) for Octopus/Fleex-class boards.
+# The build script replaces this file with the pinned upstream
+# chromebook-keyboard-hwdb file at build time (recorded in the manifest);
+# this vendored copy is the fallback and documents the intended mapping.
+#
+# Top row (left→right): Back, Forward, Refresh, Fullscreen, Overview,
+# Brightness-, Brightness+, Mute, Volume-, Volume+.
+# Scancodes are the AT set-1 codes the EC keyboard emits for F1..F10.
+#
+# NOTE: built-in-keyboard DMI matching via product-family (pfa) needs
+# Linux 7.0+; on 6.12 the generic atkbd match below applies to the internal
+# keyboard. If evtest still shows KEY_F1.. on Fleex, enable the keyd
+# fallback (see /usr/share/s26/keyd-fallback.conf) — lab decides.
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnGoogle*:pn*Octopus*:pvr*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnGoogle*:pn*Fleex*:pvr*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnDell*:pn*Chromebook*3100*:pvr*
+ KEYBOARD_KEY_3b=back
+ KEYBOARD_KEY_3c=forward
+ KEYBOARD_KEY_3d=refresh
+ KEYBOARD_KEY_3e=zoom
+ KEYBOARD_KEY_3f=scale
+ KEYBOARD_KEY_40=brightnessdown
+ KEYBOARD_KEY_41=brightnessup
+ KEYBOARD_KEY_42=mute
+ KEYBOARD_KEY_43=volumedown
+ KEYBOARD_KEY_44=volumeup
