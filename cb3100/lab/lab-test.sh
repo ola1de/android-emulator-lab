@@ -589,7 +589,9 @@ serial_diag() { # $1 profile — log in on ttyS0 (lab/lab, LAB_MODE only) and du
   sleep 8
   serial_send "echo ---WAYDROID---; sudo -n journalctl -b -u waydroid-container --no-pager -n 60; echo ---FIRSTBOOT---; sudo -n journalctl -b -u s26-firstboot -u s26-probe --no-pager -n 60; echo ---SESSIONLOG---; cat /run/user/1000/s26-session.log 2>&1 | tail -60; ls -la /run/user/1000/ 2>&1 | head"
   sleep 8
-  serial_send "echo ---SSH---; ss -tlnp | head -20; sudo -n sshd -T 2>/dev/null | grep -iE 'passwordauth|pubkeyauth|permitroot|usepam'; echo ---DRI---; ls -la /dev/dri/ 2>&1; loginctl --no-pager 2>&1 | head; echo ---RUN---; ls /run/s26/ 2>&1; cat /run/s26/env 2>&1; echo ---WD---; waydroid status 2>&1 | head -20; ls /var/lib/waydroid/ 2>&1 | head; echo ---MOUNTS---; mount | grep -iE 'persistence|overlay|squashfs'; echo CB3100_DIAG_END"
+  serial_send "echo ---SSH---; ss -tln | head -20; sudo -n sshd -T 2>/dev/null | grep -iE 'passwordauth|pubkeyauth|permitroot|usepam'; echo ---DRI---; ls -la /dev/dri/ 2>&1"
+  sleep 8
+  serial_send "echo ---RUN---; ls /run/s26/ 2>&1; cat /run/s26/env 2>&1; echo ---WD---; waydroid status 2>&1 | head -20; ls /var/lib/waydroid/ 2>&1 | head; echo ---MOUNTS---; mount | grep -iE 'persistence|overlay|squashfs'; echo ---BUNDLE---; ls /usr/share/s26/bundle/ 2>&1 | head; echo CB3100_DIAG_END"
   local i
   for i in $(seq 1 24); do serial_has "CB3100_DIAG_END" && break; sleep 5; done
   sed -n '/CB3100_DIAG_BEGIN/,/CB3100_DIAG_END/p' "$SERIAL_LOG" > "$LOGS/diag-$prof.txt" 2>/dev/null || true
