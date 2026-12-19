@@ -1,5 +1,5 @@
 [Unit]
-Description=S26 first-boot provisioning (Waydroid props/media/APKs)
+Description=Tab first-boot provisioning (Waydroid props/media/APKs)
 After=waydroid-container.service network-online.target
 Wants=waydroid-container.service
 # Runs as the s26 user from the session instead (needs Wayland for panel
