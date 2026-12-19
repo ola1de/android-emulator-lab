@@ -65,7 +65,14 @@ mkdirP() { dbgP "mkdir $1"; dbgP "sif $1 mode 040755"; dbgP "ea_set -f $WORKABS/
 echo "== 3. S26 apps -> product/priv-app =="
 for apk in assets/apks/*.apk; do
   name=$(basename "$apk" .apk)
-  case "$name" in com.samsung.android.wallpaper.res) continue;; esac
+  # com.android.providers.calendar: Samsung build duplicates the stock
+  # package name with a different cert + android.uid.calendar shared user
+  # (run23-class fatal: shared-user signature mismatch). Stock provider stays.
+  case "$name" in com.samsung.android.wallpaper.res|com.android.providers.calendar) continue;; esac
+  # patched/<pkg>.apk: sharedUserId stripped + testkey re-signed variants for
+  # Samsung packages whose shared user collides with stock platform-signed
+  # shared users (android.uid.system / android.uid.shared).
+  if [ -f "patched/$name.apk" ]; then apk="patched/$name.apk"; echo "patched: $name"; fi
   mkdirP "/priv-app/$name"
   putP "$apk" "/priv-app/$name/$name.apk"
 done
