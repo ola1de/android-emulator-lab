@@ -189,8 +189,20 @@ python3 build/lpmake.py "$WORK/super-new.img" \
   product="$PRODIMG" vendor="$VENDIMG"
 python3 "$LP" --info "$WORK/super-new.img" | head -n 30
 python3 build/mkgpt.py "$BASEDIR/system.img" "$WORK/vbmeta.img" "$WORK/super-new.img" "$OUT/system.img"
-# standalone vendor.img (patched, padded to stock size)
-cp "$VENDIMG" "$WORK/vendor-out.img"; truncate -s 125829120 "$WORK/vendor-out.img"; cp "$WORK/vendor-out.img" "$OUT/vendor.img"
+# standalone vendor.img: stock file is a GPT disk (vendor partition @LBA2048);
+# the emulator reads fstab.ranchu from it for the DT fstab. Rebuild GPT-wrapped.
+python3 - "$BASEDIR/vendor.img" "$VENDIMG" "$OUT/vendor.img" <<'PYEOF'
+import sys
+stock=open(sys.argv[1],'rb').read()
+ext4=open(sys.argv[2],'rb').read()
+total=len(stock); sec=512
+out=bytearray(total)
+out[0:34*sec]=stock[0:34*sec]                       # protective MBR + GPT header + entries
+out[total-33*sec:total]=stock[total-33*sec:total]   # backup entries + header
+out[2048*sec:2048*sec+len(ext4)]=ext4
+open(sys.argv[3],'wb').write(out)
+print("vendor.img GPT-wrapped:", total, "bytes, ext4", len(ext4))
+PYEOF
 
 echo "== 11. ramdisk bootclasspath graft =="
 cp "$BASEDIR/ramdisk.img" "$OUT/ramdisk.img"  # stock ramdisk: classpath graft lives in system classpaths protobufs
