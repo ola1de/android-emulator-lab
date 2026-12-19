@@ -251,8 +251,16 @@ PY
 for f in /tmp/privapp-permissions-s26-*.xml; do
   putP "$f" "/etc/permissions/$(basename "$f")"
   putS "$f" "/system/etc/permissions/$(basename "$f")"
-  debugfs -R "dump /etc/permissions/$(basename "$f") /tmp/back-$(basename "$f")" "$PRODIMG" >/dev/null 2>&1
-  cmp -s "$f" "/tmp/back-$(basename "$f")" || { echo "PRIVAPP VERIFY FAIL $(basename "$f")"; exit 1; }
+  debugfs -R "dump /etc/permissions/$(basename "$f") /tmp/back-$(basename "$f")" "$PRODIMG" 2>&1 | tail -2
+  if ! cmp -s "$f" "/tmp/back-$(basename "$f")"; then
+    echo "PRIVAPP VERIFY FAIL $(basename "$f")"
+    ls -l "$f" "/tmp/back-$(basename "$f")" 2>&1
+    sha256sum "$f" "/tmp/back-$(basename "$f")" 2>&1
+    head -c 200 "/tmp/back-$(basename "$f")" 2>&1; echo
+    debugfs -R "stat /etc/permissions/$(basename "$f")" "$PRODIMG" 2>&1 | head -12
+    debugfs -R "ea_list /etc/permissions/$(basename "$f")" "$PRODIMG" 2>&1 | head -5
+    exit 1
+  fi
 done
 python3 -c "
 import glob, xml.dom.minidom
