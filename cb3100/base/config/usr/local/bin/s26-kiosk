@@ -16,8 +16,8 @@ for arg in $(cat /proc/cmdline); do
 done
 
 export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=S26
-export XDG_SESSION_DESKTOP=S26
+export XDG_CURRENT_DESKTOP=TAB
+export XDG_SESSION_DESKTOP=TAB
 
 # Per-PC adaptation from s26-probe. No Mesa driver is forced here: Mesa
 # picks iris/radeonsi/llvmpipe from the render node, which is correct
