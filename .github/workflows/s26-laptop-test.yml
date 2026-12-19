@@ -97,6 +97,13 @@ jobs:
           path: |
             s26/assets/apks/
             s26/assets/core-packages.txt
+            s26/assets/framework/
+            s26/assets/fonts/
+            s26/assets/media/
+            s26/assets/permissions/
+            s26/assets/bootanim/
+            s26/assets/floating_feature.xml
+            s26/assets/identity.txt
             harvest.log
           if-no-files-found: warn
       - name: Upload screenshots
