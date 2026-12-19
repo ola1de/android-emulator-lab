@@ -257,6 +257,51 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
   cat assets/core-packages.txt
 fi
 
+# S26 USERDATA fallback: Tab EUX AP/CSC trees lack several core apps
+# (Calendar/Calculator/VoiceNote/Reminder/Tips/ClockPackage). The same
+# Samsung apps ship in the S26 phone USERDATA preload zip; harvest any
+# still-missing WANT packages from there (labelled s26-fallback).
+echo "-- S26 USERDATA fallback for missing core apps --"
+MISSING=""
+for p in $WANT; do
+  if [ ! -f "assets/apks/$p.apk" ] && [ ! -d "assets/apks/$p" ]; then MISSING="$MISSING $p"; fi
+done
+echo "still missing before fallback:$MISSING"
+if [ -n "$MISSING" ]; then
+  "$SAM" download --model SM-S942B --region EUX --select userdata --out-dir fw/s26userdata 2>&1 | tail -2 || echo "S26 USERDATA download failed"
+  if ls fw/s26userdata/USERDATA_*.tar.md5 >/dev/null 2>&1; then
+    mkdir -p fw/s26udx
+    tar -xf fw/s26userdata/USERDATA_*.tar.md5 -C fw/s26udx userdata.img.lz4 2>/dev/null || tar -xf fw/s26userdata/USERDATA_*.tar.md5 -C fw/s26udx
+    lz4 -dc fw/s26udx/userdata.img.lz4 > fw/s26userdata.img
+    rm -rf fw/s26userdata fw/s26udx
+    python3 sparse2img.py fw/s26userdata.img fw/s26userdata-raw.img || cp fw/s26userdata.img fw/s26userdata-raw.img
+    rm -f fw/s26userdata.img
+    mkdir -p fw/s26udmnt
+    sudo mount -o loop,ro fw/s26userdata-raw.img fw/s26udmnt
+    mkdir -p /tmp/s26corezip
+    if sudo test -f fw/s26udmnt/pdp_bkup/apps_apks.zip; then
+      sudo cp fw/s26udmnt/pdp_bkup/apps_apks.zip /tmp/s26apps_apks.zip
+      unzip -o -q /tmp/s26apps_apks.zip -d /tmp/s26corezip 2>/dev/null || true
+      find /tmp/s26corezip -name "*.apk" | while IFS= read -r F; do
+        PKG=$("$AAPT2" dump packagename "$F" 2>/dev/null | head -1) || true
+        case " $MISSING " in *" $PKG "*) ;; *) continue;; esac
+        if [ ! -f "assets/apks/$PKG.apk" ] && [ ! -d "assets/apks/$PKG" ]; then
+          mkdir -p "assets/apks/$PKG"; cp "$(dirname "$F")"/*.apk "assets/apks/$PKG/" 2>/dev/null || cp "$F" "assets/apks/$PKG/"
+          echo "$PKG" >> assets/core-packages.txt
+          echo "s26-fallback: $PKG <- $F"
+        fi
+      done
+    else
+      echo "S26 pdp_bkup/apps_apks.zip not found"
+    fi
+    sudo umount fw/s26udmnt || true
+    rm -f fw/s26userdata-raw.img
+    sort -u assets/core-packages.txt -o assets/core-packages.txt
+  fi
+  for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "core STILL MISSING after fallback $p"; done
+  cat assets/core-packages.txt
+fi
+
 echo "== fonts =="
 cp $SYS/fonts/Samsung*.ttf assets/fonts/ 2>/dev/null || true
 SO=$(find fw/tree -iname "SamsungOne.apk" | head -1)
