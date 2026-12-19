@@ -45,6 +45,22 @@ fi
 "$ADB" shell settings put global force_resizable_activities 1
 "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity 2>/dev/null || true
 "$ADB" shell input keyevent 3; sleep 5; shot 01-home
+# S26 wallpaper: framework-res stays stock (signing), so set wallpaper at runtime.
+{ echo "== wallpaper =="; "$ADB" shell cmd wallpaper help 2>&1 | head -20; } >> "$LOG" 2>&1 || true
+"$ADB" push s26/assets/media/wallpapers/default_wallpaper.png /sdcard/default_wallpaper.png >/dev/null 2>&1 || "$ADB" push assets/media/wallpapers/default_wallpaper.png /sdcard/default_wallpaper.png >/dev/null 2>&1 || true
+WP_OK=0
+for args in "set-wallpaper /sdcard/default_wallpaper.png" "set /sdcard/default_wallpaper.png" "set-wallpaper --user 0 /sdcard/default_wallpaper.png"; do
+  OUT=$("$ADB" shell cmd wallpaper $args 2>&1 | tr -d '\r'); echo "cmd wallpaper $args -> $OUT" >> "$LOG"
+  case "$OUT" in *"Unknown"*|*"Error"*|*"Exception"*) ;; *) WP_OK=1; break;; esac
+done
+if [ "$WP_OK" = "0" ]; then
+  # Fallback: seed WallpaperManagerService files directly (userdebug adb root).
+  "$ADB" root >/dev/null 2>&1; sleep 2
+  "$ADB" shell "cp /sdcard/default_wallpaper.png /data/system/users/0/wallpaper && chmod 600 /data/system/users/0/wallpaper" >> "$LOG" 2>&1 || true
+  "$ADB" shell stop; sleep 3; "$ADB" shell start; sleep 20
+  echo "wallpaper fallback seeded + framework restarted" >> "$LOG"
+fi
+"$ADB" shell input keyevent 3; sleep 5; shot 01b-home-wallpaper
 "$ADB" shell input swipe 540 1800 540 600 300; sleep 3; shot 02-drawer
 "$ADB" shell input keyevent 4
 "$ADB" shell am start -a android.settings.DEVICE_INFO_SETTINGS >/dev/null 2>&1; sleep 4; shot 03-about
