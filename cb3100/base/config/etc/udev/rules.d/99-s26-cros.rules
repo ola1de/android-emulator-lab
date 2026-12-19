@@ -1,4 +1,4 @@
-# S26 Fleex udev rules.
+# Tab Fleex udev rules.
 
 # Backlight: let the video group (s26 user) write brightness without sudo.
 ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="intel_backlight", RUN+="/bin/chgrp video /sys/class/backlight/intel_backlight/brightness", RUN+="/bin/chmod g+w /sys/class/backlight/intel_backlight/brightness"
