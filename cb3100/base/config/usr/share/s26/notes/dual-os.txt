@@ -1,20 +1,25 @@
-S26 Private, S26 Open, and Windows
+Tab (Private or Open) and Windows
 
-- This stick carries two separate S26 versions. S26 Private asks for
-  your passphrase at boot and keeps its data encrypted. S26 Open has no
-  password — anyone holding the stick can read it. Their apps,
-  accounts and files are completely separate.
+- This stick carries ONE Tab edition at a time. Tab Private asks for
+  your passphrase at boot and keeps its data encrypted. Tab Open has
+  no password — anyone holding the stick can read it, so Open is for
+  testing with test accounts only. You chose which edition to write
+  to the stick; switching means: back up, write the other ISO, run
+  its setup, restore your backup.
 - Forgotten Private passphrase + lost recovery passphrase = Private
-  data gone. There is no reset. Always shut down before removing the
-  stick.
-- The S26-SHARED area is the bridge between Private, Open and Windows.
-  It is NOT private: any computer can read it. Use it for moving
-  photos and documents. Keep private files in Private only.
-- Windows 11 stays on the internal drive. S26 never writes to it.
-- Clock: S26 treats the hardware clock as UTC. Run
+  data gone. There is no reset. Always shut down fully before
+  removing the stick — never pull it out while Tab is running.
+- The TAB-SHARED area is the bridge between Tab and Windows. It is
+  NOT private: any computer can read it. Use it for moving photos
+  and documents. Keep private files inside Private only. When you
+  switch editions, setup asks whether to keep the shared files.
+- Windows 11 stays on the internal drive. Tab never writes to it.
+  On the Dell: ESC at the rabbit splash chooses the USB for Tab;
+  without the stick (or choosing the internal drive) Windows boots.
+- Clock: Tab treats the hardware clock as UTC. Run
   DUALOS-WINDOWS-PREP.ps1 once in Windows (after the audio fix) so
   Windows does the same; without it, the Windows clock may shift after
-  S26 boots. The prep also turns off Fast Startup, which otherwise
-  leaves Windows files in a hibernated state S26 must not touch.
-- To see Windows files from S26 (read-only, on purpose): open the
+  Tab boots. The prep also turns off Fast Startup, which otherwise
+  leaves Windows files in a hibernated state Tab must not touch.
+- To see Windows files from Tab (read-only, on purpose): open the
   fallback desktop and run:  sudo s26-mount-windows-ro
