@@ -107,7 +107,7 @@ verify_ctx "$PRODIMG" "/media/bootanimation.zip"
 echo "== 6. default wallpaper inside framework-res.apk =="
 debugfs -R "dump /system/framework/framework-res.apk $WORK/framework-res.apk" "$SYSIMG" 2>/dev/null
 python3 - "$WORK/framework-res.apk" <<'PY'
-import zipfile, sys, io, os
+import zipfile, sys, io, os, struct
 from PIL import Image
 src=sys.argv[1]
 img=Image.open('assets/media/wallpapers/wallpaper_001.webp').convert('RGB')
@@ -117,13 +117,73 @@ replaced=0
 for item in zin.infolist():
     data=zin.read(item.filename)
     if 'default_wallpaper' in item.filename and item.filename.endswith(('.jpg','.png','.webp')): data=jpg; replaced+=1
-    zout.writestr(item, data)
+    zi=zipfile.ZipInfo(item.filename, date_time=item.date_time)
+    zi.compress_type=zipfile.ZIP_STORED
+    zi.external_attr=item.external_attr
+    # Align stored entries: resources.arsc data offset %4==0, .so %4096==0
+    # (PackageManager/AssetManager require arsc stored+aligned for targetSdk>=30).
+    align=0
+    if item.filename=='resources.arsc': align=4
+    elif item.filename.endswith('.so'): align=4096
+    if align:
+        off=zout.fp.tell()
+        base=off+30+len(item.filename.encode())
+        pad=(-(base+4))%align
+        zi.extra=b'\xd9\x35'+struct.pack('<H',pad)+b'\x00'*pad
+    zout.writestr(zi, data)
 zout.close(); zin.close(); os.replace(src+'.new', src)
+# verify arsc alignment
+z=zipfile.ZipFile(src)
+for i in z.infolist():
+    if i.filename=='resources.arsc':
+        hdr=30+len(i.filename.encode())+len(i.extra)
+        print("arsc data offset mod4:", (i.header_offset+hdr)%4, "compress_type:", i.compress_type)
 print("wallpaper replaced:", replaced)
 PY
 putS "$WORK/framework-res.apk" "/system/framework/framework-res.apk"
 
 echo "== 7. Samsung framework graft (system) =="
+# samsung-framework.jar must be the FILTERED build (Samsung-only classes;
+# 36,448 stock-duplicate classes stripped). The unfiltered Samsung framework
+# shadows stock framework classes via the odrefresh boot-image extension and
+# breaks system_server (run18: APEX arsc parse crash loop). Filtered jar is
+# derived from S942BXXS7BZL3 framework.jar by baksmali/smali surgery
+# (dexwork record: keep 7,067 classes, zero stock overlap).
+if [ -f filtered/samsung-framework.jar ]; then
+  cp filtered/samsung-framework.jar assets/framework/samsung-framework.jar
+  echo "using pre-filtered samsung-framework.jar: $(sha256sum assets/framework/samsung-framework.jar)"
+fi
+python3 - "$SYSIMG" "$WORK" <<'PYEOF'
+import subprocess, zipfile, struct, sys, os
+img, W = sys.argv[1], sys.argv[2]
+def dex_classes(data):
+    if data[:4] != b'dex\n': return set()
+    def u32(o): return struct.unpack_from('<I', data, o)[0]
+    so_off=u32(60); tsize,toff=u32(64),u32(68); csize,coff=u32(96),u32(100)
+    def gs(idx):
+        so=u32(so_off+idx*4); p=so; ln=0; sh=0
+        while True:
+            b=data[p]; p+=1; ln|=(b&0x7f)<<sh; sh+=7
+            if not b&0x80: break
+        return data[p:p+ln].decode('utf-8','replace')
+    types=[gs(u32(toff+i*4)) for i in range(tsize)]
+    return {types[u32(coff+i*32)] for i in range(csize)}
+def jar_classes(path):
+    out=set(); z=zipfile.ZipFile(path)
+    for n in z.namelist():
+        if n.startswith('classes') and n.endswith('.dex'): out|=dex_classes(z.read(n))
+    return out
+stock=set()
+for j in ["framework.jar","framework-graphics.jar","framework-location.jar","ext.jar","telephony-common.jar","voip-common.jar","ims-common.jar","framework-ondeviceintelligence-platform.jar"]:
+    dst=os.path.join(W,"stock-"+j)
+    subprocess.run(["debugfs","-R",f"dump /system/framework/{j} {dst}",img],capture_output=True)
+    if os.path.exists(dst): stock|=jar_classes(dst)
+sam=jar_classes("assets/framework/samsung-framework.jar")
+overlap=sam&stock
+print(f"samsung-framework classes={len(sam)} stock-overlap={len(overlap)}")
+if overlap:
+    print("UNFILTERED samsung-framework.jar detected, sample:", sorted(overlap)[:5]); sys.exit(1)
+PYEOF
 for j in assets/framework/*.jar; do putS "$j" "/system/framework/$(basename "$j")"; done
 for x in assets/permissions/*.xml; do putS "$x" "/system/etc/permissions/$(basename "$x")"; done
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
