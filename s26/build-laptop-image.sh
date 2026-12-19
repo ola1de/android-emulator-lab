@@ -28,7 +28,9 @@ echo "== 2. grow system +1200M, product +3200M =="
 # (Blockcount 0, reads as zeros) — run29/31 privapp XML parse failure.
 grow() { local img=$1 add=$2; e2fsck -fy "$img" >/dev/null 2>&1 || true; local cur=$(dumpe2fs -h "$img" 2>/dev/null | awk '/Block count/{print $3}'); resize2fs "$img" $((cur+add)); }
 grow "$SYSIMG" 307200
-grow "$PRODIMG" 819200
+# Tab harvest-all Samsung apps: product needs room for ~4-5G of APKs + media
+# (run31 lesson: debugfs write on a full fs makes hollow files silently).
+grow "$PRODIMG" 1638400
 
 dbgS() { debugfs -w -R "$1" "$SYSIMG" >/dev/null 2>&1 || true; }
 dbgP() { debugfs -w -R "$1" "$PRODIMG" >/dev/null 2>&1 || true; }
@@ -73,13 +75,88 @@ putP() { # src dest [ctx]
 }
 mkdirP() { dbgP "mkdir $1"; dbgP "sif $1 mode 040755"; dbgP "ea_set -f $WORKABS/ctx/system_file $1 security.selinux"; }
 
-echo "== 3. S26 apps -> product/priv-app =="
+echo "== 3. Tab apps -> product/priv-app =="
+# sharedUserId guard: Samsung packages declaring stock platform shared users
+# (android.uid.system/shared/calendar/...) with Samsung certs fatal at boot
+# (run23: shared-user signature mismatch). Skip them unless a patched/
+# sharedUserId-stripped variant exists. Samsung-only shared users are safe.
+python3 - <<'PY'
+import zipfile, glob, struct, os
+def axml_strings(data):
+    out=[]
+    if len(data)<8: return out
+    try:
+        ctype, hsize, size = struct.unpack_from('<HHI', data, 8)
+        if ctype != 0x0001: return out
+        scount, stylecount, flags, sstart, styles = struct.unpack_from('<IIIII', data, 16)
+        utf8 = bool(flags & 0x100)
+        offs = [struct.unpack_from('<I', data, 36+i*4)[0] for i in range(scount)]
+        base = 8 + sstart
+        for o in offs:
+            p = base + o
+            if utf8:
+                def rd(p):
+                    b=data[p]
+                    return (((b&0x7f)<<8)|data[p+1], p+2) if b & 0x80 else (b, p+1)
+                _, p = rd(p); ln, p = rd(p)
+                out.append(data[p:p+ln].decode('utf-8','replace'))
+            else:
+                ln = struct.unpack_from('<H', data, p)[0]; p+=2
+                if ln & 0x8000:
+                    ln = ((ln&0x7fff)<<16)|struct.unpack_from('<H', data, p)[0]; p+=2
+                out.append(data[p:p+ln*2].decode('utf-16-le','replace'))
+    except Exception:
+        pass
+    return out
+def shared_user(apk):
+    try:
+        z=zipfile.ZipFile(apk); data=z.read('AndroidManifest.xml')
+    except Exception:
+        return None
+    strs=axml_strings(data)
+    if 'sharedUserId' not in strs: return None
+    idx=strs.index('sharedUserId')
+    off=8
+    while off+8 <= len(data):
+        ctype, hsize, csize = struct.unpack_from('<HHI', data, off)
+        if csize<=0: break
+        if ctype==0x0102:
+            attrstart, attrsize, attrcount = struct.unpack_from('<HHH', data, off+24)
+            aoff = off + 16 + attrstart
+            for i in range(attrcount):
+                ns, name, raw, tsize, res0, dtype, val = struct.unpack_from('<IIiHBBI', data, aoff+i*attrsize)
+                if name==idx:
+                    if raw!=-1: return strs[raw]
+                    if dtype==0x03: return strs[val]
+                    return '(typed)'
+        off += csize
+    return None
+SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
+skip = []
+for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk')):
+    pkg = apk.split('/')[-2] if apk.count('/') >= 3 and '/apks/' in apk and not apk.endswith('.apk') else None
+    base = os.path.basename(apk)[:-4]
+    pkgname = os.path.basename(os.path.dirname(apk)) if os.path.dirname(apk) != 'assets/apks' else base
+    su = shared_user(apk)
+    if su and su.startswith('android.uid.') and su not in SAFE:
+        if os.path.exists(f'patched/{pkgname}.apk'):
+            print(f'sharedUser guard: {pkgname} uses patched variant ({su})')
+        else:
+            skip.append(pkgname)
+            print(f'sharedUser guard: SKIP {pkgname} ({su})')
+    if pkgname.startswith('com.android.providers.') and pkgname != 'com.android.providers.calendar':
+        pass
+open('/tmp/shareduser-skip.txt','w').write('\n'.join(sorted(set(skip))) + '\n')
+print('sharedUser skip list:', sorted(set(skip)))
+PY
+SKIP_PKGS=$(cat /tmp/shareduser-skip.txt 2>/dev/null | tr '\n' ' ')
 for apk in assets/apks/*.apk; do
   name=$(basename "$apk" .apk)
   # com.android.providers.calendar: Samsung build duplicates the stock
   # package name with a different cert + android.uid.calendar shared user
   # (run23-class fatal: shared-user signature mismatch). Stock provider stays.
   case "$name" in com.samsung.android.wallpaper.res|com.android.providers.calendar) continue;; esac
+  case " $SKIP_PKGS " in *" $name "*) echo "skip sharedUser: $name"; continue;; esac
   # patched/<pkg>.apk: sharedUserId stripped + testkey re-signed variants for
   # Samsung packages whose shared user collides with stock platform-signed
   # shared users (android.uid.system / android.uid.shared).
@@ -90,7 +167,9 @@ done
 for d in assets/apks/*/; do
   [ -d "$d" ] || continue
   name=$(basename "$d")
+  case " $SKIP_PKGS " in *" $name "*) echo "skip sharedUser: $name"; continue;; esac
   mkdirP "/priv-app/$name"
+  if [ -f "patched/$name.apk" ]; then putP "patched/$name.apk" "/priv-app/$name/$name.apk"; echo "patched: $name"; continue; fi
   for apk in "$d"*.apk; do putP "$apk" "/priv-app/$name/$(basename "$apk")"; done
 done
 
