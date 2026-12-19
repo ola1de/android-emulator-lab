@@ -1,0 +1,44 @@
+#!/bin/sh
+# s26-kiosk — entry point run by greetd as user `s26`.
+# Chooses kiosk (cage+Waydroid) or fallback desktop (labwc) based on the
+# kernel command line flag s26.session=desktop, set by the GRUB entry.
+# GPU selection comes from s26-probe (/run/s26/env): the compositor is
+# pinned to the integrated GPU on hybrids, and software rendering is
+# forced on NVIDIA-only / safe-graphics boots.
+set -eu
+
+SESSION="kiosk"
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        s26.session=desktop) SESSION="desktop" ;;
+        s26.session=kiosk)   SESSION="kiosk" ;;
+    esac
+done
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=S26
+export XDG_SESSION_DESKTOP=S26
+
+# Per-PC adaptation from s26-probe. No Mesa driver is forced here: Mesa
+# picks iris/radeonsi/llvmpipe from the render node, which is correct
+# across Intel/AMD/VM hardware. (The old Fleex-only iris override would
+# break AMD PCs.)
+if [ -f /run/s26/env ]; then
+    # shellcheck disable=SC1091
+    . /run/s26/env
+    if [ -n "${S26_WLR_DRM_DEVICES:-}" ]; then
+        export WLR_DRM_DEVICES="$S26_WLR_DRM_DEVICES"
+    fi
+    if [ "${S26_RENDER_MODE:-}" = "software" ]; then
+        export WLR_RENDERER=pixman
+        export LIBGL_ALWAYS_SOFTWARE=1
+    fi
+fi
+
+if [ "$SESSION" = "desktop" ]; then
+    exec /usr/local/bin/s26-fallback
+fi
+
+# Kiosk: cage shows exactly one fullscreen client. -s keeps VT switching
+# (Ctrl+Alt+F2..F6) so a hung Android can never lock the user out.
+exec cage -s -- /usr/local/bin/s26-session
