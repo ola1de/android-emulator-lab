@@ -1,0 +1,58 @@
+#!/bin/sh
+# s26-lab-luks-setup — LAB_MODE only. Provisions an ephemeral LUKS2 test
+# persistence volume so the lab can test unlock paths (correct
+# passphrase, wrong-passphrase retry, no-persistence boot without
+# unlock, reboot survival, unlock timing).
+#
+# The test passphrase is the documented lab-only value below. It is
+# public, throwaway, and exists only inside the lab guest. The user
+# image never contains any passphrase; the real stick's passphrase is
+# set by the user at stick-setup time and never touches this script.
+#
+# Usage (over ssh in the lab guest):
+#   sudo s26-lab-luks-setup private /dev/<part>   LUKS test volume
+#   sudo s26-lab-luks-setup open    /dev/<part>   plain Open test volume
+# Lab isolation tests boot each GRUB entry and prove Private data is
+# invisible from Open and Open never prompts for a passphrase.
+set -eu
+
+[ -f /etc/s26-lab-mode ] || { echo "Refusing: not a LAB_MODE image"; exit 1; }
+MODE="${1:?usage: s26-lab-luks-setup private|open /dev/<partition>}"
+DEV="${2:?usage: s26-lab-luks-setup private|open /dev/<partition>}"
+[ -b "$DEV" ] || { echo "$DEV is not a block device"; exit 1; }
+
+write_conf() {
+    cat > "$1/persistence.conf" <<'EOF'
+/home union
+/var/lib/waydroid union
+/var/lib/s26 bind
+/var/lib/bluetooth bind
+/etc/NetworkManager/system-connections bind
+EOF
+}
+
+if [ "$MODE" = "open" ]; then
+    mkfs.ext4 -q -L s26open "$DEV"
+    MNT=$(mktemp -d)
+    mount "$DEV" "$MNT"
+    write_conf "$MNT"
+    umount "$MNT"; rmdir "$MNT"
+    echo "Lab Open volume ready on $DEV (label s26open, no passphrase)"
+    exit 0
+fi
+[ "$MODE" = "private" ] || { echo "mode must be private|open"; exit 1; }
+
+LAB_PASS="lab-test-only"
+printf '%s' "$LAB_PASS" | cryptsetup luksFormat --type luks2 \
+    --cipher aes-xts-plain64 --key-size 512 --hash sha512 \
+    --pbkdf argon2id --iter-time 2000 --pbkdf-memory 262144 \
+    --pbkdf-parallel 2 --batch-mode --key-file - "$DEV"
+printf '%s' "$LAB_PASS" | cryptsetup open --key-file - "$DEV" s26-lab-persistence
+mkfs.ext4 -q -L s26priv /dev/mapper/s26-lab-persistence
+MNT=$(mktemp -d)
+mount /dev/mapper/s26-lab-persistence "$MNT"
+write_conf "$MNT"
+umount "$MNT"; rmdir "$MNT"
+cryptsetup close s26-lab-persistence
+echo "Lab LUKS persistence ready on $DEV (passphrase: lab-test-only)"
+cryptsetup luksDump "$DEV" | grep -A2 'Keyslots:' || true
