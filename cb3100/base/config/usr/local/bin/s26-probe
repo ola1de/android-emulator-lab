@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""s26-probe — per-PC hardware adaptation for the S26 Universal USB.
+"""s26-probe — per-PC hardware adaptation for the Tab Universal USB.
 
 Runs as root on every boot (cheap fast path; the stick benchmark runs
 only when a profile has no speed tier yet). Detects GPU render nodes and
@@ -210,7 +210,7 @@ def benchmark(persist_dir):
 
 def windows_dual_detect():
     """Detect an internal Windows NTFS partition read-only (blkid only;
-    nothing is mounted). S26 never writes to internal disks."""
+    nothing is mounted). Tab never writes to internal disks."""
     out = run(["blkid", "-t", "TYPE=ntfs", "-o", "device"], timeout=5)
     parts = [l.strip() for l in out.splitlines() if l.strip()]
     # Exclude NTFS on the boot stick itself (removable USB): internal
@@ -225,29 +225,33 @@ def windows_dual_detect():
 
 
 def shared_bind():
-    """Expose the exFAT S26-SHARED partition to Android storage.
+    """Expose the exFAT TAB-SHARED partition to Android storage.
 
     /mnt/s26-shared is automounted by label (systemd automount unit).
     Bind-mounting it onto the Waydroid media dir makes it appear in
-    Android Files/Gallery as S26-Shared, while Windows sees the same
+    Android Files/Gallery as Tab-Shared, while Windows sees the same
     partition as a normal drive. The shared area is unencrypted by
-    design and labelled not-private everywhere it is described.
+    design and labelled not-private everywhere it is described. A
+    legacy S26-SHARED partition (pre-Tab stick) is still mounted via
+    the manual fallback below.
     """
-    label = Path("/dev/disk/by-label/S26-SHARED")
+    label = Path("/dev/disk/by-label/TAB-SHARED")
     if not label.exists():
-        return "no S26-SHARED partition"
+        label = Path("/dev/disk/by-label/S26-SHARED")
+    if not label.exists():
+        return "no TAB-SHARED partition"
     mnt = Path("/mnt/s26-shared")
     mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", str(mnt)], timeout=10)  # triggers automount unit
     if not os.path.ismount(mnt):
         run(["mount", "-t", "exfat", "-o", "rw,uid=1000,gid=1000,umask=0002,noatime",
              str(label), str(mnt)], timeout=10)
-    target = Path("/home/s26/.local/share/waydroid/data/media/0/S26-Shared")
+    target = Path("/home/s26/.local/share/waydroid/data/media/0/Tab-Shared")
     try:
         target.mkdir(parents=True, exist_ok=True)
         if not os.path.ismount(target):
             run(["mount", "--bind", str(mnt), str(target)], timeout=10)
-        return "shared bound to Android media/S26-Shared" if os.path.ismount(target) else "shared mount failed"
+        return "shared bound to Android media/Tab-Shared" if os.path.ismount(target) else "shared mount failed"
     except Exception as e:
         return f"shared bind failed: {e}"
 
@@ -280,7 +284,19 @@ def main():
     RUN.mkdir(parents=True, exist_ok=True)
     (STATE / "profiles").mkdir(parents=True, exist_ok=True)
     cmdline = read("/proc/cmdline")
-    version = "private" if "s26.version=private" in cmdline else ("open" if "s26.version=open" in cmdline else "fresh")
+    # Edition: tab.version on the kernel command line is authoritative
+    # (legacy s26.version still accepted); the baked
+    # /usr/share/s26/edition file (written at build time from
+    # EDITION=private|open) is the cross-check/fallback. A mismatch is
+    # recorded in the profile rather than silently trusted either way.
+    baked_edition = read("/usr/share/s26/edition")
+    cmdline_edition = ("private" if ("tab.version=private" in cmdline or "s26.version=private" in cmdline)
+                       else ("open" if ("tab.version=open" in cmdline or "s26.version=open" in cmdline) else ""))
+    edition = cmdline_edition or baked_edition or "unknown"
+    edition_mismatch = bool(cmdline_edition and baked_edition
+                            and cmdline_edition != baked_edition)
+    fresh = "s26.fresh=1" in cmdline
+    version = edition if edition in ("private", "open") else "fresh"
     safe_graphics = "s26.graphics=safe" in cmdline or "nomodeset" in cmdline
     nobench = "s26.nobench" in cmdline or (STATE / "skip-bench").exists()
 
@@ -334,13 +350,19 @@ def main():
         "product": d["product"],
         "board": d["board"],
         "fleex": fleex,
+        "tab_version": version,
+        "tab_edition": edition,
         "s26_version": version,
+        "s26_edition": edition,
+        "s26_edition_baked": baked_edition or None,
+        "s26_edition_mismatch": edition_mismatch,
+        "s26_fresh_boot": fresh,
         "windows_dual": bool(win_parts),
         "windows_ntfs_partitions": win_parts,
         "rtc_mode": "utc-expected",
-        "rtc_note": ("S26 uses UTC RTC. Windows dual-OS PCs need RealTimeIsUniversal=1 "
+        "rtc_note": ("Tab uses UTC RTC. Windows dual-OS PCs need RealTimeIsUniversal=1 "
                      "via DUALOS-WINDOWS-PREP.ps1 or the Windows clock may shift. "
-                     "S26 cannot read the Windows registry to verify this."),
+                     "Tab cannot read the Windows registry to verify this."),
         "shared_partition": shared_note,
         "ram_mb": ram_kb // 1024,
         "render_nodes": nodes,
@@ -368,6 +390,8 @@ def main():
         f"S26_FLEEX={'1' if fleex else '0'}",
         f"S26_SPEED_TIER={bench.get('tier', 'unknown')}",
         f"S26_PC_KEY={d['key']}",
+        f"S26_EDITION={edition}",
+        f"S26_FRESH={'1' if fresh else '0'}",
     ]
     (RUN / "env").write_text("\n".join(env) + "\n")
 
@@ -379,7 +403,7 @@ def main():
     if bench.get("tier") == "slow":
         (RUN / "slow-stick").touch()
 
-    print(f"[s26-probe] pc={d['key']} fleex={fleex} render={'software' if software else 'accelerated'} "
+    print(f"[s26-probe] pc={d['key']} edition={edition} fresh={fresh} fleex={fleex} render={'software' if software else 'accelerated'} "
           f"node={chosen['node'] if chosen else '-'} panel={mode[0]}x{mode[1]} tier={bench.get('tier')}")
     return 0
 
