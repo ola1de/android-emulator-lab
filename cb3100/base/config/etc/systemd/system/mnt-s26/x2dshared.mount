@@ -1,0 +1,12 @@
+[Unit]
+Description=S26 shared exFAT partition (not private; Windows-visible)
+ConditionPathExists=/dev/disk/by-label/S26-SHARED
+
+[Mount]
+What=/dev/disk/by-label/S26-SHARED
+Where=/mnt/s26-shared
+Type=exfat
+Options=rw,uid=1000,gid=1000,umask=0002,noatime
+
+[Install]
+WantedBy=multi-user.target
