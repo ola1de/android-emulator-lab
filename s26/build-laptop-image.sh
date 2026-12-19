@@ -132,13 +132,16 @@ def shared_user(apk):
         off += csize
     return None
 SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
+def samsung_ns(su):
+    return su.startswith('com.samsung.') or su.startswith('com.sec.') or su in SAFE
 skip = []
 for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk')):
-    pkg = apk.split('/')[-2] if apk.count('/') >= 3 and '/apks/' in apk and not apk.endswith('.apk') else None
     base = os.path.basename(apk)[:-4]
     pkgname = os.path.basename(os.path.dirname(apk)) if os.path.dirname(apk) != 'assets/apks' else base
     su = shared_user(apk)
-    if su and su.startswith('android.uid.') and su not in SAFE:
+    # Any non-Samsung shared user (android.uid.*, android.media, ...) already
+    # exists on stock with Google's cert -> signature mismatch fatal (run40 mtp).
+    if su and not samsung_ns(su):
         if os.path.exists(f'patched/{pkgname}.apk'):
             print(f'sharedUser guard: {pkgname} uses patched variant ({su})')
         else:
