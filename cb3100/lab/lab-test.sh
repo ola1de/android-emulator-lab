@@ -802,6 +802,45 @@ install_app() { # pkg apk -> echoes method
   return 1
 }
 
+# placement.json (asset bundle) maps packages to APK files/placements;
+# build a pkg<TAB>path map so APK lookup does not depend on file naming.
+APK_MAP="$OUT_DIR/.apkmap.tsv"; : > "$APK_MAP"
+build_apk_map() {
+  local placement; placement=$(find "$APK_DIR" -name placement.json 2>/dev/null | head -1)
+  [ -z "$placement" ] && { log "no placement.json under $APK_DIR; APK lookup by <package>.apk name"; return 0; }
+  local base; base=$(dirname "$placement")
+  python3 - "$placement" "$base" "$APK_DIR" > "$APK_MAP" <<'PYEOF' 2>>"$MAIN_LOG"
+import json, os, sys
+placement, base, apkdir = sys.argv[1:4]
+d = json.load(open(placement))
+pairs = []
+def walk(x):
+    if isinstance(x, dict):
+        pkg = next((x[k] for k in ("package", "pkg", "id") if isinstance(x.get(k), str)), None)
+        f = next((x[k] for k in ("apk", "file", "path", "filename") if isinstance(x.get(k), str)), None)
+        if pkg and f:
+            pairs.append((pkg, f))
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for i in x: walk(i)
+walk(d)
+for pkg, f in pairs:
+    for cand in (os.path.join(base, f), os.path.join(apkdir, f), f):
+        if os.path.isfile(cand):
+            print(f"{pkg}\t{cand}"); break
+PYEOF
+  log "apk map: $(wc -l < "$APK_MAP") entries from $placement"
+  jset run placement_json "$placement"
+}
+apk_for_pkg() { # $1 pkg -> path or empty
+  local p; p=$(awk -F'\t' -v k="$1" '$1==k {print $2; exit}' "$APK_MAP" 2>/dev/null)
+  [ -n "$p" ] && [ -f "$p" ] && { echo "$p"; return 0; }
+  for cand in "$APK_DIR/$1.apk" "$APK_DIR/$1/$1.apk" "cb3100/apks/$1.apk"; do
+    [ -f "$cand" ] && { echo "$cand"; return 0; }
+  done
+  find "$APK_DIR" -maxdepth 4 -name "$1.apk" 2>/dev/null | head -1
+}
+
 run_apps() { # $1 profile $2 mode(full|spot)
   local prof="$1" amode="$2" list="$APP_LIST"
   [ "$amode" = "spot" ] && list="com.sec.android.app.launcher,com.sec.android.gallery3d,com.sec.android.app.myfiles"
@@ -813,8 +852,7 @@ run_apps() { # $1 profile $2 mode(full|spot)
     log "[$prof] APP $pkg"
     local verdict="" method="none" detail="" launch_s=""
     local pre=0; adb_shell pm path "$pkg" | grep -q package: && pre=1
-    local apk=""; for cand in "$APK_DIR/$pkg.apk" "$APK_DIR/$pkg/$pkg.apk" "cb3100/apks/$pkg.apk"; do [ -f "$cand" ] && apk="$cand" && break; done
-    [ -z "$apk" ] && apk=$(find "$APK_DIR" -maxdepth 3 -name "$pkg.apk" 2>/dev/null | head -1)
+    local apk=""; apk=$(apk_for_pkg "$pkg")
     if [ "$pre" = "1" ]; then method="preinstalled-or-persisted"
     elif [ -n "$apk" ]; then
       if M=$(install_app "$pkg" "$apk"); then method="$M"; else verdict="install-fail"; detail=$(grep -iE "Failure|INSTALL_FAILED" "$MAIN_LOG" | tail -2 | tr '\n' ' '); fi
@@ -906,6 +944,7 @@ run_smoke() {
 }
 
 run_full() {
+  build_apk_map
   make_plain_persistence || log "WARN plain persistence creation failed"
   make_luks_persistence || log "WARN LUKS persistence creation failed"
   make_internal_disk
