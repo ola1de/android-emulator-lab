@@ -989,6 +989,22 @@ else
 fi
 EOF
     chmod +x config/hooks/normal/070-s26-shim-check.hook.binary
+    # live-build ships versioned kernel names only (no /live/vmlinuz
+    # symlink); lab runs 50494948445/50507260815 failed at GRUB with
+    # "/live/vmlinuz not found". Rewrite grub.cfg to the real names.
+    cat > config/hooks/normal/080-s26-grub-kernel-paths.hook.binary <<'EOF'
+#!/bin/sh
+set -e
+CFG="binary/boot/grub/grub.cfg"
+K=$(ls binary/live/vmlinuz-* 2>/dev/null | head -1 | sed 's|binary/live/||')
+[ -n "$K" ] || { echo "[s26-grub-paths] ERROR: no binary/live/vmlinuz-* found"; exit 1; }
+V=${K#vmlinuz-}
+[ -f "binary/live/initrd.img-$V" ] || { echo "[s26-grub-paths] ERROR: initrd.img-$V missing"; exit 1; }
+sed -i "s|/live/vmlinuz|/live/$K|g; s|/live/initrd.img|/live/initrd.img-$V|g" "$CFG"
+grep -q "linux /live/$K" "$CFG" || { echo "[s26-grub-paths] ERROR: grub.cfg not rewritten"; exit 1; }
+echo "[s26-grub-paths] grub.cfg kernel paths -> /live/$K + /live/initrd.img-$V"
+EOF
+    chmod +x config/hooks/normal/080-s26-grub-kernel-paths.hook.binary
     chmod +x config/hooks/live/*.hook.chroot
 }
 
@@ -1020,11 +1036,17 @@ run_build() {
     # Kernel presence gate: lab run 50494948445 booted GRUB but GRUB
     # reported /live/vmlinuz not found. Prove the ISO carries the kernel
     # and initrd before calling the build done.
-    local iso_listing
+    # Exact gate: every /live/* path referenced by the ISO grub.cfg must
+    # exist verbatim in the ISO (prefix grep passed wrongly before: it
+    # matched vmlinuz-<ver> while grub.cfg asked for /live/vmlinuz).
+    local iso_listing grub_refs ref
     iso_listing=$(xorriso -indev "$iso" -find /live 2>/dev/null || true)
-    echo "$iso_listing" | grep -q '/live/vmlinuz' || die "ISO lacks /live/vmlinuz (listing: $iso_listing)"
-    echo "$iso_listing" | grep -q '/live/initrd.img' || die "ISO lacks /live/initrd.img"
-    log "ISO kernel gate OK: /live/vmlinuz + /live/initrd.img present"
+    grub_refs=$(xorriso -indev "$iso" -cat /boot/grub/grub.cfg 2>/dev/null | grep -oE '/live/[A-Za-z0-9._+-]+' | sort -u)
+    [ -n "$grub_refs" ] || die "ISO kernel gate: no /live refs in grub.cfg"
+    for ref in $grub_refs; do
+        echo "$iso_listing" | grep -Fxq "$ref" || die "ISO kernel gate: grub.cfg references $ref but ISO lacks it (listing: $iso_listing)"
+    done
+    log "ISO kernel gate OK: grub.cfg refs present verbatim: $(echo $grub_refs)"
     cp "$iso" "${OUT_DIR}/${ISO_NAME}"
     ( cd "$OUT_DIR" && sha256sum "$ISO_NAME" > "${ISO_NAME}.sha256" )
     log "ISO: ${OUT_DIR}/${ISO_NAME} (edition ${EDITION}, volume ${ISO_VOLUME})"
