@@ -107,6 +107,17 @@ KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser Vo
 echo "-- userdata tree (depth 3) --"; sudo find fw/udmnt -maxdepth 3 2>/dev/null | head -100 || true
 echo "-- pdp_bkup listing --"; sudo ls -la fw/udmnt/pdp_bkup 2>/dev/null | head -50 || echo "pdp_bkup list failed"
 echo "-- kpp listing --"; sudo ls -la fw/udmnt/kpp 2>/dev/null | head -50 || echo "kpp list failed"
+# Core APKs are packed inside pdp_bkup/apps_apks.zip (run18 diagnostic:
+# pdp_bkup contains only zips/tars, no loose APKs). Extract KEEP dirs.
+mkdir -p /tmp/corezip
+if sudo test -f fw/udmnt/pdp_bkup/apps_apks.zip; then
+  sudo cp fw/udmnt/pdp_bkup/apps_apks.zip /tmp/apps_apks.zip
+  echo "-- apps_apks.zip head --"; unzip -l /tmp/apps_apks.zip | head -30
+  for d in $KEEP; do
+    unzip -o -q /tmp/apps_apks.zip "*/$d/*.apk" "$d/*.apk" -d /tmp/corezip 2>/dev/null || true
+  done
+  find /tmp/corezip -name "*.apk" | head -40
+fi
 while IFS= read -r line; do
   line=${line%$'\r'}
   dir=$(basename "$(dirname "$line")")
@@ -115,6 +126,9 @@ while IFS= read -r line; do
   for cand in "fw/udmnt/pdp_bkup$line" "fw/udmnt$line" "fw/udmnt/kpp$line"; do
     if sudo test -f "$cand"; then src="$cand"; break; fi
   done
+  if [ -z "$src" ]; then
+    src=$(find /tmp/corezip -path "*/$dir/*.apk" 2>/dev/null | head -1)
+  fi
   if [ -z "$src" ]; then
     src=$(sudo find fw/udmnt -path "*/$dir/*.apk" 2>/dev/null | head -1)
   fi
