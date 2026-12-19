@@ -995,11 +995,13 @@ EOF
     cat > config/hooks/normal/080-s26-grub-kernel-paths.hook.binary <<'EOF'
 #!/bin/sh
 set -e
-CFG="binary/boot/grub/grub.cfg"
-K=$(ls binary/live/vmlinuz-* 2>/dev/null | head -1 | sed 's|binary/live/||')
-[ -n "$K" ] || { echo "[s26-grub-paths] ERROR: no binary/live/vmlinuz-* found"; exit 1; }
+# Binary hooks run inside the binary/ tree; accept either cwd.
+if [ -d live ]; then B="."; elif [ -d binary/live ]; then B="binary"; else echo "[s26-grub-paths] ERROR: no live/ dir from $(pwd)"; exit 1; fi
+CFG="$B/boot/grub/grub.cfg"
+K=$(ls "$B"/live/vmlinuz-* 2>/dev/null | head -1 | sed 's|.*/||')
+[ -n "$K" ] || { echo "[s26-grub-paths] ERROR: no live/vmlinuz-* found"; exit 1; }
 V=${K#vmlinuz-}
-[ -f "binary/live/initrd.img-$V" ] || { echo "[s26-grub-paths] ERROR: initrd.img-$V missing"; exit 1; }
+[ -f "$B/live/initrd.img-$V" ] || { echo "[s26-grub-paths] ERROR: initrd.img-$V missing"; exit 1; }
 sed -i "s|/live/vmlinuz|/live/$K|g; s|/live/initrd.img|/live/initrd.img-$V|g" "$CFG"
 grep -q "linux /live/$K" "$CFG" || { echo "[s26-grub-paths] ERROR: grub.cfg not rewritten"; exit 1; }
 echo "[s26-grub-paths] grub.cfg kernel paths -> /live/$K + /live/initrd.img-$V"
