@@ -67,6 +67,8 @@ for f in assets/media/audio/ringtones/SoundTheme/Galaxy/*.ogg; do putS "$f" "/sy
 for f in assets/media/audio/notifications/SoundTheme/Galaxy/*.ogg; do putS "$f" "/system/media/audio/notifications/$(basename "$f")"; done
 for f in assets/media/audio/ui/*.ogg; do putS "$f" "/system/media/audio/ui/$(basename "$f")"; done
 putS assets/bootanim/bootanimation.zip "/system/media/bootanimation.zip"
+putP assets/bootanim/bootanimation.zip "/media/bootanimation.zip"
+putP assets/bootanim/bootanimation.zip "/media/bootanimation-dark.zip"
 
 echo "== 6. default wallpaper inside framework-res.apk =="
 debugfs -R "dump /system/framework/framework-res.apk $WORK/framework-res.apk" "$SYSIMG" 2>/dev/null
