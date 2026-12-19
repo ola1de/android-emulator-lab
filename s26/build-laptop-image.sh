@@ -176,20 +176,61 @@ for x in assets/permissions/*.xml; do putS "$x" "/system/etc/permissions/$(basen
 # allowlist entries in /product/etc/permissions (run24 fatal: 385 missing
 # pairs at onSystemReady). Ship Samsung's privapp XMLs + the generated
 # s26 allowlist (from run24's authoritative missing-pairs list) there too.
-# Product image has only ~123 free inodes (912 total): merge every privapp
-# allowlist into ONE file instead of 139 separate XMLs (run25-27 VERIFY FAIL
-# was inode exhaustion, not a path problem).
+# Product image has only ~123 free inodes (912 total), so the privapp
+# allowlist ships as ONE merged file. It is generated from the APK manifests
+# themselves (every uses-permission of every grafted priv-app), which is
+# complete by construction — extracting pairs from the run24 fatal log missed
+# entries where logcat wrapped lines (run28 still fataled).
 python3 - <<'PY'
-import glob, re
+import glob, re, zipfile, struct
 from collections import defaultdict
 perms = defaultdict(set)
-def harvest(path):
+def harvest_xml(path):
     x = open(path, encoding='utf-8', errors='replace').read()
     for m in re.finditer(r'<privapp-permissions package="([^"]+)">(.*?)</privapp-permissions>', x, re.S):
         for p in re.findall(r'<permission name="([^"]+)"', m.group(2)):
             perms[m.group(1)].add(p)
-for f in sorted(glob.glob('assets/permissions/privapp-permissions*.xml')): harvest(f)
-harvest('privapp-permissions-s26.xml')
+for f in sorted(glob.glob('assets/permissions/privapp-permissions*.xml')): harvest_xml(f)
+def manifest_perms(data):
+    def u16(o): return struct.unpack_from('<H', data, o)[0]
+    def u32(o): return struct.unpack_from('<I', data, o)[0]
+    sp = u32(12); sc, fl, so = u32(16), u32(24), u32(28); utf8 = bool(fl & 0x100)
+    offs = [u32(36+i*4) for i in range(sc)]; base = 8+so
+    def gs(i):
+        if i < 0 or i >= sc: return None
+        p = base+offs[i]
+        if utf8:
+            ln = data[p]; p += 1
+            if ln & 0x80: p += 1
+            l2 = data[p]; p += 1
+            if l2 & 0x80: l2 = ((l2 & 0x7f) << 8) | data[p]; p += 1
+            return data[p:p+l2].decode('utf-8', 'replace')
+        ln = u16(p); p += 2
+        if ln & 0x8000: ln = ((ln & 0x7fff) << 16) | u16(p); p += 2
+        return data[p:p+ln*2].decode('utf-16-le', 'replace')
+    pkg = None; out = set(); pos = 8+sp
+    while pos+8 <= len(data):
+        t, sz = u16(pos), u32(pos+4)
+        if sz <= 0: break
+        if t == 0x0102:
+            el = gs(u32(pos+20))
+            a_s, a_sz, a_c = u16(pos+24), u16(pos+26), u16(pos+28)
+            attrs = {}
+            for i in range(a_c):
+                a = pos+16+a_s+i*a_sz
+                attrs[gs(u32(a+4))] = gs(u32(a+8)) if u32(a+8) != 0xFFFFFFFF else None
+            if el == 'manifest': pkg = attrs.get('package')
+            elif el in ('uses-permission', 'uses-permission-sdk-23', 'uses-permission-sdk-m'):
+                if attrs.get('name'): out.add(attrs['name'])
+        pos += sz
+    return pkg, out
+for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk') + glob.glob('patched/*.apk')):
+    try:
+        z = zipfile.ZipFile(apk)
+        pkg, ps = manifest_perms(z.read('AndroidManifest.xml'))
+        if pkg: perms[pkg] |= ps
+    except Exception as e:
+        print('manifest parse skip', apk, e)
 lines = ['<?xml version="1.0" encoding="utf-8"?>', '<permissions>']
 for pkg in sorted(perms):
     lines.append(f'    <privapp-permissions package="{pkg}">')
@@ -197,9 +238,10 @@ for pkg in sorted(perms):
     lines.append('    </privapp-permissions>')
 lines.append('</permissions>')
 open('/tmp/privapp-permissions-s26-merged.xml', 'w').write('\n'.join(lines) + '\n')
-print('merged privapp allowlist:', len(perms), 'packages')
+print('merged privapp allowlist:', len(perms), 'packages,', sum(len(v) for v in perms.values()), 'permissions')
 PY
 putP /tmp/privapp-permissions-s26-merged.xml "/etc/permissions/privapp-permissions-s26.xml"
+putS /tmp/privapp-permissions-s26-merged.xml "/system/etc/permissions/privapp-permissions-s26.xml"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
