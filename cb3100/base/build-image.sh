@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# build-image.sh — Dell Chromebook 3100 (Fleex) S26 live image builder.
+# build-image.sh — Dell Chromebook 3100 (Fleex) Tab live image builder.
+# Samsung layer: Galaxy Tab S12 Ultra software (SM-X946B, firmware
+# X946BXXS3AZL3, One UI 9 / Android 17) — Route A re-base, 19 Dec 2026
+# 08:35 WAT. S26 software is A56-only now; internal s26-* script/dir
+# names are retained deliberately to avoid churn (DESIGN.md §10).
 #
 # Route B: Debian 13 (trixie) live system -> greetd -> cage -> Waydroid
 # (WayDroid-ATV Android 16 QPR2 VANILLA, pinned) fullscreen, labwc fallback.
@@ -10,20 +14,37 @@
 #   * Any Debian 13 host with live-build installed: runs directly.
 #   * Anywhere else: use --check for static validation (no build).
 #
+# Two ISO editions from the same core (user pivot 19 Dec 2026 08:28 WAT;
+# Tab re-base 08:35 WAT):
+#   Tab-Private.iso — LUKS-encrypted persistence (label tabpriv),
+#                     passphrase at boot. Volume label TAB-PRIVATE.
+#   Tab-Open.iso    — plain persistence (label tabopen), no password;
+#                     anyone holding the stick can read it. Label TAB-OPEN.
+# The user writes ONE edition to the stick at a time; switching editions
+# is backup -> write other ISO -> make-stick.sh -> restore. Each ISO's
+# GRUB menu contains only its own edition's entries.
+#
 # Usage:
-#   ./build-image.sh --check          # static validation only (this VM OK)
-#   ./build-image.sh                  # full build -> out/s26-universal-*.iso
-#   ANDROID_TRACK=a15 ./build-image.sh   # Android 15 fallback track
-#   FLEEX_ONLY=1 ./build-image.sh        # Fleex-firmware subset (internal fit)
-#   LAB_MODE=1 OUTPUT=lab ./build-image.sh   # lab image (never for users)
+#   EDITION=private ./build-image.sh --check   # static validation (this VM OK)
+#   EDITION=open    ./build-image.sh --check
+#   EDITION=private ./build-image.sh           # -> out/Tab-Private.iso
+#   EDITION=open    ./build-image.sh           # -> out/Tab-Open.iso
+#   ANDROID_TRACK=a15 EDITION=open ./build-image.sh   # Android 15 fallback
+#   LAB_MODE=1 OUTPUT=lab EDITION=private ./build-image.sh  # lab image
+#                                                     # (never for users)
 #
 # Env vars:
-#   S26_ASSET_BUNDLE      Extracted S26 bundle dir (placement.json + apks/
+#   EDITION          REQUIRED, no default: private | open. A build or
+#                    --check without a valid EDITION fails rather than
+#                    silently picking an edition.
+#   ASSET_BUNDLE          Extracted Tab bundle dir (placement.json + apks/
 #                         + framework/ + permissions/ + media/). Copied
 #                         READ-ONLY into the image and staged into the
 #                         Waydroid overlay at build time.
-#   S26_ASSET_BUNDLE_URL  Bundle .zip URL (alternative to the local dir).
-#   S26_ASSET_BUNDLE_SHA256  Required sha256 when the URL form is used.
+#   ASSET_BUNDLE_URL      Bundle .zip URL (alternative to the local dir).
+#   ASSET_BUNDLE_SHA256   Required sha256 when the URL form is used.
+#   (S26_ASSET_BUNDLE / S26_ASSET_BUNDLE_URL / S26_ASSET_BUNDLE_SHA256
+#    are still accepted as fallbacks; the workflow passes ASSET_*.)
 #   S26_ASSETS_DIR   Legacy media-only dir (kept for compatibility).
 #   ANDROID_TRACK    a16-qpr2 (default) | a15
 #   WAYDROID_TYPE    VANILLA (default) | GAPPS
@@ -66,7 +87,7 @@ A16_SYSTEM_JSON="https://waydroid-atv.github.io/ota/a16-qpr2/system/lineage/wayd
 # Fallback track: Android 15 (LineageOS 22.2, SDK 35) — manual zip only,
 # no OTA channel exists. Resolved via GitHub releases API at build time and
 # locked into the manifest; expect broken `waydroid app install` (adb only)
-# and poorer ARM translation. Only use if an S26 APK fails on SDK 36.
+# and poorer ARM translation. Only use if a Tab APK fails on SDK 36.
 A15_RELEASES_API="https://api.github.com/repos/WayDroid-ATV/waydroid-builds/releases"
 A15_ASSET_PATTERN="lineage-22.2-*-UNOFFICIAL-waydroid_x86_64.zip"
 
@@ -87,21 +108,62 @@ WAYDROID_INIT_AT_BUILD="${WAYDROID_INIT_AT_BUILD:-1}"
 FLEEX_ONLY="${FLEEX_ONLY:-0}"
 LAB_MODE="${LAB_MODE:-0}"
 OUTPUT="${OUTPUT:-user}"
-S26_ASSET_BUNDLE="${S26_ASSET_BUNDLE:-}"
-S26_ASSET_BUNDLE_URL="${S26_ASSET_BUNDLE_URL:-}"
-S26_ASSET_BUNDLE_SHA256="${S26_ASSET_BUNDLE_SHA256:-}"
+# EDITION is required with NO silent default: the two editions differ in
+# whether user data is encrypted, so guessing would be a safety bug.
+EDITION="${EDITION:-}"
+EDITION_VALID=0
+EDITION_TITLE=""
+ISO_VOLUME=""
+PERSIST_LABEL=""
+PERSIST_PARAMS=""
+GRUB_CFG_NAME=""
+case "$EDITION" in
+    private)
+        EDITION_VALID=1
+        EDITION_TITLE="Private"
+        ISO_VOLUME="TAB-PRIVATE"
+        PERSIST_LABEL="tabpriv"
+        PERSIST_PARAMS="persistence persistence-encryption=luks persistence-label=tabpriv persistence-media=removable-usb"
+        GRUB_CFG_NAME="grub-private.cfg"
+        ;;
+    open)
+        EDITION_VALID=1
+        EDITION_TITLE="Open"
+        ISO_VOLUME="TAB-OPEN"
+        PERSIST_LABEL="tabopen"
+        PERSIST_PARAMS="persistence persistence-label=tabopen persistence-media=removable-usb"
+        GRUB_CFG_NAME="grub-open.cfg"
+        ;;
+esac
+
+# Kernel command line for the default (kiosk) entry of this edition.
+# Used for live-build's --bootappend-live (BIOS/syslinux + generated
+# entries) so it can never drift from the edition's GRUB file.
+edition_bootappend() {
+    echo "boot=live ${PERSIST_PARAMS} components username=s26 hostname=tab-universal psi=1 console=tty0 console=ttyS0,115200 s26.session=kiosk tab.version=${EDITION}"
+}
+# Bundle env: ASSET_* is the current name; S26_ASSET_* stays accepted
+# as a fallback so older workflow invocations keep working.
+ASSET_BUNDLE="${ASSET_BUNDLE:-${S26_ASSET_BUNDLE:-}}"
+ASSET_BUNDLE_URL="${ASSET_BUNDLE_URL:-${S26_ASSET_BUNDLE_URL:-}}"
+ASSET_BUNDLE_SHA256="${ASSET_BUNDLE_SHA256:-${S26_ASSET_BUNDLE_SHA256:-}}"
+S26_ASSET_BUNDLE="$ASSET_BUNDLE"
+S26_ASSET_BUNDLE_URL="$ASSET_BUNDLE_URL"
+S26_ASSET_BUNDLE_SHA256="$ASSET_BUNDLE_SHA256"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${SCRIPT_DIR}/config"
 UNIVERSAL_DIR="$(cd "${SCRIPT_DIR}/../universal" 2>/dev/null && pwd || echo "${SCRIPT_DIR}/../universal")"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work}"
 S26_ASSETS_DIR="${S26_ASSETS_DIR:-${SCRIPT_DIR}/assets}"
-if [ "$LAB_MODE" = "1" ]; then
-    ISO_NAME="s26-lab-${ANDROID_TRACK}-$(date +%Y%m%d).iso"
-elif [ "$FLEEX_ONLY" = "1" ]; then
-    ISO_NAME="s26-fleex-${ANDROID_TRACK}-$(date +%Y%m%d).iso"
+if [ "$EDITION_VALID" = "1" ]; then
+    if [ "$LAB_MODE" = "1" ]; then
+        ISO_NAME="Tab-${EDITION_TITLE}-lab.iso"
+    else
+        ISO_NAME="Tab-${EDITION_TITLE}.iso"
+    fi
 else
-    ISO_NAME="s26-universal-${ANDROID_TRACK}-$(date +%Y%m%d).iso"
+    ISO_NAME="(no valid EDITION)"
 fi
 
 log()  { printf '[s26-build] %s\n' "$*"; }
@@ -119,6 +181,15 @@ check_mode() {
         shellcheck -S warning "${BASH_SOURCE[0]}" && log "shellcheck OK" || { log "shellcheck warnings (non-fatal)"; }
     else
         log "shellcheck not installed (skipped)"
+    fi
+
+    # EDITION is required, no silent default (encryption differs by
+    # edition; guessing would be a safety bug).
+    if [ "$EDITION_VALID" = "1" ]; then
+        log "EDITION OK: $EDITION (ISO $ISO_NAME, volume $ISO_VOLUME, persistence label $PERSIST_LABEL)"
+    else
+        log "REFUSING: EDITION must be set to private or open (got '${EDITION:-<unset>}')"
+        fail=1
     fi
 
     # LAB_MODE / OUTPUT guard: a lab image must never be a user image.
@@ -162,11 +233,14 @@ check_mode() {
         "usr/local/bin/s26-lab-luks-setup"
         "usr/local/bin/s26-mount-windows-ro"
         "usr/local/bin/s26-sof-runtime-pm"
-        "usr/share/s26/s26.props"
+        "usr/share/s26/tab.props"
         "usr/share/s26/notes/safe-graphics.txt"
         "usr/share/s26/notes/slow-stick.txt"
         "usr/share/s26/notes/dual-os.txt"
-        "boot/grub/grub.cfg"
+        "usr/share/s26/notes/edition-private.txt"
+        "usr/share/s26/notes/edition-open.txt"
+        "boot/grub/grub-private.cfg"
+        "boot/grub/grub-open.cfg"
     )
     for f in "${required[@]}"; do
         if [ -f "${CONFIG_DIR}/${f}" ]; then log "config OK: ${f}"; else log "config MISSING: ${f}"; fail=1; fi
@@ -188,27 +262,103 @@ check_mode() {
         bash -n "$s" && log "bash syntax OK: universal/$(basename "$s")" || { log "bash syntax FAIL: $s"; fail=1; }
     done
 
-    # GRUB contract: lab needs serial console; LUKS entries must carry the
-    # encryption parameter; no-persistence must not unlock anything.
-    grep -q 'console=ttyS0,115200' "${CONFIG_DIR}/boot/grub/grub.cfg" && log "grub serial console OK" || { log "grub serial console MISSING"; fail=1; }
-    grep -q 'persistence-encryption=luks' "${CONFIG_DIR}/boot/grub/grub.cfg" && log "grub LUKS entry OK" || { log "grub LUKS entry MISSING"; fail=1; }
-    grep -q 'persistence-label=s26open' "${CONFIG_DIR}/boot/grub/grub.cfg" && log "grub Open entry OK" || { log "grub Open entry MISSING"; fail=1; }
-    grep -q 'persistence-label=s26priv' "${CONFIG_DIR}/boot/grub/grub.cfg" && log "grub Private entry OK" || { log "grub Private entry MISSING"; fail=1; }
-    grep -q 'psi=1' "${CONFIG_DIR}/boot/grub/grub.cfg" && log "grub psi=1 OK" || { log "grub psi=1 MISSING"; fail=1; }
+    # GRUB contract (per edition): the selected edition's cfg must carry
+    # psi=1, the lab serial console, tab.version=<edition> and its own
+    # persistence params on every persistence entry; it must contain NO
+    # cross-edition entries or params; the no-persistence entry must
+    # carry no persistence params at all (unlocks nothing). Lab needs
+    # the serial console on every entry.
+    if [ "$EDITION_VALID" = "1" ]; then
+        local grub="${CONFIG_DIR}/boot/grub/${GRUB_CFG_NAME}"
+        local other_label other_version
+        if [ "$EDITION" = "private" ]; then other_label="tabopen"; other_version="open";
+        else other_label="tabpriv"; other_version="private"; fi
+        grep -q 'console=ttyS0,115200' "$grub" && log "grub serial console OK" || { log "grub serial console MISSING"; fail=1; }
+        grep -q 'psi=1' "$grub" && log "grub psi=1 OK" || { log "grub psi=1 MISSING"; fail=1; }
+        grep -q "tab.version=${EDITION}" "$grub" && log "grub tab.version=${EDITION} OK" || { log "grub tab.version=${EDITION} MISSING"; fail=1; }
+        grep -q 'hostname=tab-universal' "$grub" && log "grub hostname=tab-universal OK" || { log "grub hostname=tab-universal MISSING"; fail=1; }
+        grep -q "persistence-label=${PERSIST_LABEL}" "$grub" && log "grub persistence-label=${PERSIST_LABEL} OK" || { log "grub persistence-label=${PERSIST_LABEL} MISSING"; fail=1; }
+        grep -q 'persistence-media=removable-usb' "$grub" && log "grub persistence-media OK" || { log "grub persistence-media MISSING"; fail=1; }
+        grep -q "search --no-floppy --label --set=root ${ISO_VOLUME}" "$grub" && log "grub volume search ${ISO_VOLUME} OK" || { log "grub volume search ${ISO_VOLUME} MISSING"; fail=1; }
+        # Default (first) entry must be this edition's kiosk entry.
+        local first_entry
+        first_entry=$(grep -m1 '^menuentry' "$grub" || true)
+        case "$first_entry" in
+            *"Tab ${EDITION_TITLE} (kiosk"*) log "grub default entry OK: $first_entry" ;;
+            *) log "grub default entry WRONG for ${EDITION}: $first_entry"; fail=1 ;;
+        esac
+        # Cross-edition contamination is a hard failure.
+        if grep -q "persistence-label=${other_label}" "$grub" || grep -q "tab.version=${other_version}" "$grub" || grep -q "s26.version=${other_version}" "$grub"; then
+            log "grub CROSS-EDITION entry/params present in ${GRUB_CFG_NAME}"; fail=1
+        else
+            log "grub no cross-edition entries OK"
+        fi
+        if [ "$EDITION" = "private" ]; then
+            grep -q 'persistence-encryption=luks' "$grub" && log "grub LUKS params OK (private)" || { log "grub LUKS params MISSING (private)"; fail=1; }
+        else
+            if grep -q 'persistence-encryption' "$grub"; then
+                log "grub encryption params present in OPEN edition"; fail=1
+            else
+                log "grub no encryption params OK (open)"
+            fi
+        fi
+        # No-persistence entry: unlocks nothing, carries no persistence params.
+        local fresh_line
+        fresh_line=$(grep -A1 'No-persistence' "$grub" | grep 'linux /live/vmlinuz' || true)
+        case "$fresh_line" in
+            *persistence*) log "grub no-persistence entry carries persistence params: $fresh_line"; fail=1 ;;
+            *s26.fresh=1*) log "grub no-persistence entry OK (fresh, unlocks nothing)" ;;
+            *) log "grub no-persistence entry MISSING or malformed"; fail=1 ;;
+        esac
+        # live-build bootappend must match the edition (BIOS path).
+        local ba; ba=$(edition_bootappend)
+        case "$ba" in
+            *"persistence-label=${PERSIST_LABEL}"*"tab.version=${EDITION}"*) log "bootappend-live OK: $ba" ;;
+            *) log "bootappend-live WRONG: $ba"; fail=1 ;;
+        esac
+        if [ "$EDITION" = "open" ]; then
+            case "$ba" in *persistence-encryption*) log "bootappend-live carries encryption params (open)"; fail=1 ;; esac
+        fi
+        # The other edition's cfg must exist and be self-consistent, so
+        # both editions stay buildable from this tree.
+        local other_grub="${CONFIG_DIR}/boot/grub/grub-${other_version}.cfg"
+        if [ -f "$other_grub" ] && grep -q "persistence-label=${other_label}" "$other_grub" && grep -q "tab.version=${other_version}" "$other_grub"; then
+            log "other-edition grub cfg present and consistent: grub-${other_version}.cfg (not selected)"
+        else
+            log "other-edition grub cfg missing/inconsistent: $other_grub"; fail=1
+        fi
+    else
+        log "grub checks skipped (no valid EDITION)"
+    fi
+
+    # Tab identity props: SM-X946B cosmetic identity must be present;
+    # the fingerprint family must stay untouched (no Play Integrity
+    # spoofing — DESIGN.md §6).
+    local props="${CONFIG_DIR}/usr/share/s26/tab.props"
+    if [ -f "$props" ] && grep -q '^ro.product.model=SM-X946B' "$props" && grep -q '^ro.product.brand=samsung' "$props"; then
+        log "tab.props identity OK (SM-X946B)"
+    else
+        log "tab.props identity MISSING/WRONG (want SM-X946B)"; fail=1
+    fi
+    if [ -f "$props" ] && grep -q '^ro\.build\.fingerprint' "$props"; then
+        log "tab.props spoofs fingerprint (forbidden)"; fail=1
+    else
+        log "tab.props fingerprint untouched OK"
+    fi
 
     # Bundle validation (when supplied): placement.json must parse and
     # every P/S apk must exist; staging dry-run must succeed.
-    if [ -n "$S26_ASSET_BUNDLE" ]; then
-        if [ -d "$S26_ASSET_BUNDLE" ]; then
-            python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" --bundle "$S26_ASSET_BUNDLE" --check >/dev/null \
-                && log "bundle placement OK: $S26_ASSET_BUNDLE" || { log "bundle placement FAIL"; fail=1; }
+    if [ -n "$ASSET_BUNDLE" ]; then
+        if [ -d "$ASSET_BUNDLE" ]; then
+            python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" --bundle "$ASSET_BUNDLE" --check >/dev/null \
+                && log "bundle placement OK: $ASSET_BUNDLE" || { log "bundle placement FAIL"; fail=1; }
         else
-            log "S26_ASSET_BUNDLE not a directory: $S26_ASSET_BUNDLE"; fail=1
+            log "ASSET_BUNDLE not a directory: $ASSET_BUNDLE"; fail=1
         fi
-    elif [ -n "$S26_ASSET_BUNDLE_URL" ]; then
-        [ "${#S26_ASSET_BUNDLE_SHA256}" -eq 64 ] && log "bundle URL + sha256 OK" || { log "S26_ASSET_BUNDLE_URL requires 64-char S26_ASSET_BUNDLE_SHA256"; fail=1; }
+    elif [ -n "$ASSET_BUNDLE_URL" ]; then
+        [ "${#ASSET_BUNDLE_SHA256}" -eq 64 ] && log "bundle URL + sha256 OK" || { log "ASSET_BUNDLE_URL requires 64-char ASSET_BUNDLE_SHA256"; fail=1; }
     else
-        log "no S26 bundle supplied (image will ship without S26 apps; lab/coordinator supplies it)"
+        log "no Tab bundle supplied (image will ship without Tab apps; lab/coordinator supplies it)"
     fi
 
     # Pinned values sanity
@@ -219,7 +369,7 @@ check_mode() {
 
     # Assets dir is optional but must be readable if set explicitly
     if [ -d "$S26_ASSETS_DIR" ]; then log "assets dir OK: $S26_ASSETS_DIR ($(find "$S26_ASSETS_DIR" -type f | wc -l) files)"
-    else log "assets dir absent ($S26_ASSETS_DIR) — image will ship without S26 media"; fi
+    else log "assets dir absent ($S26_ASSETS_DIR) — image will ship without Tab media"; fi
 
     # Never write into the laptop tree
     case "$OUT_DIR$WORK_DIR$S26_ASSETS_DIR" in
@@ -242,7 +392,9 @@ prepare_host() {
         exec docker run --rm --privileged \
             -e S26_IN_CONTAINER=1 \
             -e ANDROID_TRACK -e WAYDROID_TYPE -e WAYDROID_INIT_AT_BUILD \
+            -e EDITION \
             -e FLEEX_ONLY -e LAB_MODE -e OUTPUT \
+            -e ASSET_BUNDLE_URL -e ASSET_BUNDLE_SHA256 \
             -e S26_ASSET_BUNDLE_URL -e S26_ASSET_BUNDLE_SHA256 \
             -e UCM_COMMIT \
             -v "${SCRIPT_DIR}:/build" -v "${SCRIPT_DIR}/../universal:/universal" -w /build \
@@ -347,7 +499,7 @@ fetch_hwdb() {
 }
 
 # --------------------------------------------------------------------------
-# S26 asset bundle (placement.json + apks/ + framework/ + permissions/ +
+# Tab asset bundle (placement.json + apks/ + framework/ + permissions/ +
 # media/). Supplied by the coordinator as a local dir or a zip URL with
 # a pinned sha256. The bundle is copied into the image and staged into
 # the Waydroid overlay at build time (before first container start).
@@ -355,12 +507,12 @@ fetch_hwdb() {
 fetch_bundle() {
     BUNDLE_DIR=""
     BUNDLE_SHA256="none"
-    if [ -n "$S26_ASSET_BUNDLE_URL" ]; then
-        [ "${#S26_ASSET_BUNDLE_SHA256}" -eq 64 ] || die "S26_ASSET_BUNDLE_URL requires S26_ASSET_BUNDLE_SHA256"
-        local zip="${WORK_DIR}/downloads/s26-bundle.zip"
+    if [ -n "$ASSET_BUNDLE_URL" ]; then
+        [ "${#ASSET_BUNDLE_SHA256}" -eq 64 ] || die "ASSET_BUNDLE_URL requires ASSET_BUNDLE_SHA256"
+        local zip="${WORK_DIR}/downloads/tab-bundle.zip"
         mkdir -p "${WORK_DIR}/downloads"
-        fetch_verified "$S26_ASSET_BUNDLE_URL" "$S26_ASSET_BUNDLE_SHA256" "$zip"
-        BUNDLE_DIR="${WORK_DIR}/s26-bundle"
+        fetch_verified "$ASSET_BUNDLE_URL" "$ASSET_BUNDLE_SHA256" "$zip"
+        BUNDLE_DIR="${WORK_DIR}/tab-bundle"
         rm -rf "$BUNDLE_DIR"; mkdir -p "$BUNDLE_DIR"
         unzip -o -q "$zip" -d "$BUNDLE_DIR"
         # Tolerate a single top-level folder inside the zip.
@@ -369,13 +521,13 @@ fetch_bundle() {
             inner=$(find "$BUNDLE_DIR" -maxdepth 2 -name placement.json | head -1)
             [ -n "$inner" ] && BUNDLE_DIR="$(dirname "$inner")"
         fi
-        BUNDLE_SHA256="$S26_ASSET_BUNDLE_SHA256"
-    elif [ -n "$S26_ASSET_BUNDLE" ]; then
-        [ -d "$S26_ASSET_BUNDLE" ] || die "S26_ASSET_BUNDLE is not a directory: $S26_ASSET_BUNDLE"
-        BUNDLE_DIR="$S26_ASSET_BUNDLE"
+        BUNDLE_SHA256="$ASSET_BUNDLE_SHA256"
+    elif [ -n "$ASSET_BUNDLE" ]; then
+        [ -d "$ASSET_BUNDLE" ] || die "ASSET_BUNDLE is not a directory: $ASSET_BUNDLE"
+        BUNDLE_DIR="$ASSET_BUNDLE"
         BUNDLE_SHA256=$(cd "$BUNDLE_DIR" && find . -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
     else
-        log "no S26 bundle supplied; image ships without S26 apps (coordinator/lab supplies it)"
+        log "no Tab bundle supplied; image ships without Tab apps (coordinator/lab supplies it)"
         return 0
     fi
     [ -f "${BUNDLE_DIR}/placement.json" ] || die "bundle has no placement.json: $BUNDLE_DIR"
@@ -400,10 +552,10 @@ setup_live_build() {
         --debian-installer none \
         --bootloaders "grub-efi grub-pc" \
         --uefi-secure-boot enable \
-        --iso-volume "S26LIVE" \
-        --iso-application "S26 Universal Live" \
+        --iso-volume "$ISO_VOLUME" \
+        --iso-application "Tab ${EDITION_TITLE} Live" \
         --memtest none \
-        --bootappend-live "boot=live persistence persistence-encryption=luks persistence-label=s26priv persistence-media=removable-usb components username=s26 hostname=s26-universal psi=1 console=tty0 console=ttyS0,115200 s26.session=kiosk s26.version=private" \
+        --bootappend-live "$(edition_bootappend)" \
         --apt-indices false \
         --cache-packages true
 
@@ -548,8 +700,17 @@ EOF
     cp -a "${CONFIG_DIR}/usr" config/includes.chroot/
     chmod +x config/includes.chroot/usr/local/bin/s26-*
     chmod +x config/includes.chroot/etc/skel/.config/labwc/autostart 2>/dev/null || true
+    # Per-edition GRUB: only this edition's cfg enters the ISO, as
+    # boot/grub/grub.cfg. The other edition's entries never ship here.
     mkdir -p config/includes.binary/boot/grub
-    cp -a "${CONFIG_DIR}/boot/grub/grub.cfg" config/includes.binary/boot/grub/grub.cfg
+    cp -a "${CONFIG_DIR}/boot/grub/${GRUB_CFG_NAME}" config/includes.binary/boot/grub/grub.cfg
+    log "GRUB: ${GRUB_CFG_NAME} -> boot/grub/grub.cfg (edition ${EDITION})"
+    # Bake the edition into the image so runtime scripts can cross-check
+    # the kernel command line (tab.version) against the ISO's edition.
+    mkdir -p config/includes.chroot/usr/share/s26
+    printf '%s\n' "$EDITION" > config/includes.chroot/usr/share/s26/edition
+    printf 'S26_EDITION=%s\nS26_ISO_VOLUME=%s\nS26_PERSIST_LABEL=%s\nTAB_EDITION=%s\nTAB_ISO_VOLUME=%s\nTAB_PERSIST_LABEL=%s\n' \
+        "$EDITION" "$ISO_VOLUME" "$PERSIST_LABEL" "$EDITION" "$ISO_VOLUME" "$PERSIST_LABEL" >> config/includes.chroot/etc/default/s26
 
     # Upstream hwdb replaces vendored fallback when available.
     if [ -f "${WORK_DIR}/chromebook-keyboard-hwdb/${HWDB_FILE}" ]; then
@@ -571,7 +732,7 @@ EOF
     fi
     [ -f "${imgdir}/system.img" ] && [ -f "${imgdir}/vendor.img" ] || die "system.img/vendor.img extraction failed"
 
-    # S26 asset bundle (read-only copy; never writes back to source).
+    # Tab asset bundle (read-only copy; never writes back to source).
     # The bundle lands at /usr/share/s26/bundle for runtime provisioning,
     # and is staged into the Waydroid overlay NOW so P/S apps, framework
     # jars, permission XMLs and media exist before first container start.
@@ -579,7 +740,7 @@ EOF
     mkdir -p config/includes.chroot/var/lib/waydroid/overlay
     mkdir -p config/includes.chroot/var/lib/s26
     if [ -n "${BUNDLE_DIR:-}" ]; then
-        log "copying S26 bundle from $BUNDLE_DIR (read-only)"
+        log "copying Tab bundle from $BUNDLE_DIR (read-only)"
         cp -a "${BUNDLE_DIR}/." config/includes.chroot/usr/share/s26/bundle/
         log "staging Waydroid overlay from bundle placement.json"
         python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
@@ -587,7 +748,7 @@ EOF
             --overlay config/includes.chroot/var/lib/waydroid/overlay \
             || die "overlay staging failed"
     else
-        log "no S26 bundle; shipping without S26 apps"
+        log "no Tab bundle; shipping without Tab apps"
     fi
     # Legacy media-only assets dir (kept for compatibility).
     if [ -d "$S26_ASSETS_DIR" ]; then
@@ -710,9 +871,9 @@ else
     # Sign module with a build-time MOK key (Secure Boot PCs enroll the cert
     # via mokutil; Fleex MrChromebox runs with Secure Boot off). Private key
     # is discarded with the build container; only the cert ships.
-    openssl req -new -x509 -newkey rsa:2048 -keyout /tmp/s26-mok.key -outform DER -out /usr/share/s26/s26-mok.der -nodes -days 36500 -subj "/CN=S26 Universal USB module signing/" 2>/dev/null
+    openssl req -new -x509 -newkey rsa:2048 -keyout /tmp/s26-mok.key -outform DER -out /usr/share/s26/tab-mok.der -nodes -days 36500 -subj "/CN=Tab Universal USB module signing/" 2>/dev/null
     SIGN=\$(ls /usr/src/linux-headers-\$KVER/scripts/sign-file /usr/lib/linux-kbuild-*/scripts/sign-file 2>/dev/null | head -1)
-    if [ -n "\$SIGN" ]; then "\$SIGN" sha256 /tmp/s26-mok.key /usr/share/s26/s26-mok.der "\$MOD" && echo "module signed (MOK cert shipped)"; fi
+    if [ -n "\$SIGN" ]; then "\$SIGN" sha256 /tmp/s26-mok.key /usr/share/s26/tab-mok.der "\$MOD" && echo "module signed (MOK cert shipped)"; fi
     rm -f /tmp/s26-mok.key
     depmod -a "\$KVER"
     printf 'binderfs=dkms-choff\nanbox_modules_commit=%s\n' "\$AM_SHA" > /usr/share/s26/binder-path.txt
@@ -747,17 +908,26 @@ mkdir -p /usr/share/s26
   echo "hwdb_commit=${HWDB_RESOLVED:-vendored}"
   echo "arm_translation=bundled-waydroid-atv (verify: waydroid shell getprop ro.dalvik.vm.native.bridge)"
   echo "image_flavour=$([ "${LAB_MODE}" = "1" ] && echo lab || echo user)"
+  echo "edition=${EDITION}"
+  echo "iso_name=${ISO_NAME}"
+  echo "iso_volume=${ISO_VOLUME}"
   echo "fleex_only=${FLEEX_ONLY}"
   echo "universal_firmware=$([ "${FLEEX_ONLY}" = "1" ] && echo dropped || echo included)"
   echo "bundle_sha256=${BUNDLE_SHA256:-none}"
-  echo "persistence_default=luks2 (plain is a stick-setup alternative)"
-  echo "dual_os=windows-internal-untouched; s26-usb-only"
+  echo "persistence_label=${PERSIST_LABEL}"
+  echo "persistence_default=$([ "${EDITION}" = "private" ] && echo 'luks2 (passphrase at boot; ext4 tabpriv inside)' || echo 'plain ext4 tabopen (no password; readable by anyone with the stick)')"
+  echo "editions=two ISOs from one core (Tab-Private.iso / Tab-Open.iso); one edition per stick; switch via backup->write->setup->restore"
+  echo "samsung_layer=Galaxy Tab S12 Ultra SM-X946B firmware X946BXXS3AZL3 (One UI 9 / Android 17); S26 software is A56-only"
+  echo "update_watch=Tab firmware builds X946BXXS* (SM-X946B); Muse-maintained weekly rebuild watch; Samsung OTA cannot reach Intel directly"
+  echo "dual_os=windows-internal-untouched; tab-usb-only"
   echo "note=WayDroid-ATV builds downloaded at build time from SourceForge; do not redistribute this ISO publicly."
 } > /usr/share/s26/build-manifest.txt
 EOF
 
     # LAB_MODE hook: lab contract (lab/lab, passwordless sudo, sshd,
-    # CB3100_READY service, test-LUKS provisioning helper). The hook file
+    # CB3100_READY service, per-edition test-persistence helper: Private
+    # lab ISO -> LUKS test volume, Open lab ISO -> plain test volume).
+    # The hook file
     # is only written for LAB_MODE builds, and build-image.sh refuses
     # LAB_MODE=1 with OUTPUT=user, so none of this can reach a user ISO.
     if [ "$LAB_MODE" = "1" ]; then
@@ -772,15 +942,33 @@ chmod 440 /etc/sudoers.d/lab
 touch /etc/s26-lab-mode
 systemctl enable ssh.service || systemctl enable sshd.service || true
 systemctl enable s26-lab-ready.service
-# Lab test LUKS: s26-lab-luks-setup creates an ephemeral test persistence
-# volume with the documented lab-only passphrase. It is never the user's
-# passphrase and exists only inside the throwaway lab guest.
+# Lab test persistence, per edition: s26-lab-luks-setup creates an
+# ephemeral test volume matching THIS ISO's edition (Private lab ISO ->
+# LUKS test volume with the documented lab-only passphrase; Open lab ISO
+# -> plain test volume, no passphrase). It refuses the other edition's
+# mode, mirroring the user ISOs, which contain no cross-edition entries.
+# The lab passphrase is never the user's passphrase and exists only
+# inside the throwaway lab guest.
+LAB_EDITION="__S26_EDITION__"
+if [ "$LAB_EDITION" = "open" ]; then
 cat > /usr/share/s26/lab-luks-note.txt <<'EON'
-LAB ONLY. Test LUKS passphrase: lab-test-only
+LAB ONLY (Open edition). No passphrase: the Open test volume is plain.
+Provision with: sudo s26-lab-luks-setup /dev/<test-partition>
+Expected: boots with no prompt; data readable without any passphrase.
+EON
+else
+cat > /usr/share/s26/lab-luks-note.txt <<'EON'
+LAB ONLY (Private edition). Test LUKS passphrase: lab-test-only
 Provision with: sudo s26-lab-luks-setup /dev/<test-partition>
 This passphrase is public, ephemeral, and must never be used on a real stick.
+Expected: correct passphrase unlocks; wrong passphrases never unlock and
+never fall back to readable data; volume unreadable without the passphrase.
 EON
+fi
 EOF
+        # Bake this build's edition into the lab hook (the hook runs
+        # in the chroot; do not rely on include/hook ordering there).
+        sed -i "s/__S26_EDITION__/${EDITION}/" config/hooks/live/060-s26-lab.hook.chroot
         chmod +x config/hooks/live/060-s26-lab.hook.chroot
     fi
 
@@ -808,6 +996,9 @@ EOF
 # Build + outputs
 # --------------------------------------------------------------------------
 run_build() {
+    if [ "$EDITION_VALID" != "1" ]; then
+        die "EDITION must be set to private or open (no silent default). Example: EDITION=open ./build-image.sh"
+    fi
     if [ "$LAB_MODE" = "1" ] && [ "$OUTPUT" != "lab" ]; then
         die "LAB_MODE=1 requires OUTPUT=lab (refusing to build a lab image as a user image)"
     fi
@@ -828,10 +1019,11 @@ run_build() {
     [ -n "$iso" ] && [ -f "$iso" ] || die "ISO not produced"
     cp "$iso" "${OUT_DIR}/${ISO_NAME}"
     ( cd "$OUT_DIR" && sha256sum "$ISO_NAME" > "${ISO_NAME}.sha256" )
-    log "ISO: ${OUT_DIR}/${ISO_NAME}"
+    log "ISO: ${OUT_DIR}/${ISO_NAME} (edition ${EDITION}, volume ${ISO_VOLUME})"
     log "sha256: $(cat "${OUT_DIR}/${ISO_NAME}.sha256")"
     write_persistence_helper
-    log "DONE. Write with: sudo dd if=${OUT_DIR}/${ISO_NAME} of=/dev/sdX bs=4M status=progress conv=fsync"
+    log "DONE. Next (guided, one step at a time): verify the sha256 above matches ${ISO_NAME}.sha256, write the ISO to the 64 GB stick, then run: sudo ./make-stick.sh /dev/sdX --iso ${ISO_NAME}"
+    log "make-stick.sh reads the edition from the stick's ${ISO_VOLUME} label and refuses any mismatch."
 }
 
 write_persistence_helper() {
@@ -856,7 +1048,7 @@ main() {
     case "${1:-}" in
         --check) check_mode; exit 0 ;;
         --help|-h)
-            sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
+            sed -n '2,55p' "${BASH_SOURCE[0]}"; exit 0 ;;
     esac
     prepare_host "$@"
     run_build
