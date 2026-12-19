@@ -34,6 +34,10 @@ jobs:
         run: |
           bash s26/harvest.sh > harvest.log 2>&1 || { tail -n 120 harvest.log; exit 1; }
           tail -n 40 harvest.log
+      - name: Harvest diagnostics
+        if: always()
+        run: |
+          grep -E 'csc image:|erofs ok|mount ok|extract FAIL|csc-core:|ap-core MISSING|core STILL MISSING|s26-fallback:|still missing|SecSettings|preload MISSING|jar MISSING|MISSING com' harvest.log | head -80 || echo "no harvest.log (cache hit)"
       - name: Preserve raw Tab framework jar
         run: |
           cp s26/assets/framework/samsung-framework.jar s26/raw-framework.jar
