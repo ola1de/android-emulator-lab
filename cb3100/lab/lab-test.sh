@@ -422,7 +422,7 @@ start_qemu() {
     elif [ "${image##*.}" = "iso" ]; then
       args+=(-cdrom "$image" -boot order=d); jsetp "$prof" boot_device "cdrom"
     else
-      args+=(-drive "file=$image,format=qcow2,if=virtio,snapshot=on,bootindex=0"); jsetp "$prof" boot_device "virtio snapshot"
+      args+=(-drive "file=$image,format=qcow2,if=none,id=stick,snapshot=on" -device "virtio-blk-pci,drive=stick,bootindex=0"); jsetp "$prof" boot_device "virtio snapshot"
     fi
     if [ -n "$persist_img" ] && [ -f "$persist_img" ]; then
       args+=(-drive "file=$persist_img,format=raw,if=none,id=persist" -device "usb-storage,drive=persist,removable=true")
@@ -430,7 +430,7 @@ start_qemu() {
     [ -f "$SHARED_IMG" ] && args+=(-drive "file=$SHARED_IMG,format=raw,if=none,id=shared" -device "usb-storage,drive=shared,removable=true")
   fi
   if [ "$withinternal" = "1" ]; then
-    args+=(-drive "file=$INTERNAL_IMG,format=raw,if=virtio,bootindex=1")
+    args+=(-drive "file=$INTERNAL_IMG,format=raw,if=none,id=internal" -device "virtio-blk-pci,drive=internal,bootindex=1")
   fi
   log "[$prof] QEMU edition=$CURRENT_EDITION image=$image persist=${persist_img:-none} ram=$ram smp=$smp cpu=$cpu gpu=$gpu ${xres}x${yres} mac=$mac dmi='$mfr/$prod' usb=$withusb internal=$withinternal"
   jsetp "$prof" edition "$CURRENT_EDITION"
