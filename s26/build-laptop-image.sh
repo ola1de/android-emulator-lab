@@ -280,19 +280,29 @@ print('privapp chunks verified: content + XML parse OK')"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
+# Identity from harvested Tab firmware (assets/identity.txt), Tab S12 Ultra defaults.
+ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx
+if [ -f assets/identity.txt ]; then
+  v=$(grep '^ro.product.model=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_MODEL=$v
+  v=$(grep '^ro.product.device=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_DEVICE=$v
+  v=$(grep '^ro.product.name=' assets/identity.txt | cut -d= -f2); [ -n "$v" ] && ID_NAME=$v
+fi
+echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME"
+export ID_MODEL ID_DEVICE ID_NAME
 debugfs -R "dump /system/build.prop $WORK/sys-build.prop" "$SYSIMG" 2>/dev/null
-cat >> "$WORK/sys-build.prop" <<'EOF'
+cat >> "$WORK/sys-build.prop" <<EOF
 ro.product.system.brand=samsung
 ro.product.system.manufacturer=samsung
-ro.product.system.model=SM-S942B
-ro.product.system.name=m1sxxx
-ro.product.system.device=m1s
+ro.product.system.model=$ID_MODEL
+ro.product.system.name=$ID_NAME
+ro.product.system.device=$ID_DEVICE
 ro.build.version.oneui=90000
 ro.build.version.sep=180000
 ro.config.ringtone=ACH_Over_the_Horizon_2026.ogg
 ro.config.notification_sound=ACH_Galaxy_Bells.ogg
 ro.config.alarm_alert=ACH_Morning_Xylophone.ogg
 persist.sys.s26_laptop=1
+persist.sys.tab_laptop=1
 EOF
 putS "$WORK/sys-build.prop" "/system/build.prop"
 # Samsung jars into bootclasspath + systemserverclasspath protobufs (modern classpath mechanism)
@@ -331,7 +341,8 @@ patch_props() { # img remote_path ctx keyprefix...
   python3 - "$tmp" "$@" <<'PY'
 import sys,re
 p=sys.argv[1]; prefixes=sys.argv[2:]; x=open(p).read()
-vals={'brand':'samsung','manufacturer':'samsung','model':'SM-S942B','name':'m1sxxx','device':'m1s'}
+import os
+vals={'brand':'samsung','manufacturer':'samsung','model':os.environ.get('ID_MODEL','SM-X946B'),'name':os.environ.get('ID_NAME','gts12ultraxxx'),'device':os.environ.get('ID_DEVICE','gts12ultra')}
 for pre in prefixes:
     for k,v in vals.items():
         key=f'{pre}.{k}'
