@@ -176,9 +176,30 @@ for x in assets/permissions/*.xml; do putS "$x" "/system/etc/permissions/$(basen
 # allowlist entries in /product/etc/permissions (run24 fatal: 385 missing
 # pairs at onSystemReady). Ship Samsung's privapp XMLs + the generated
 # s26 allowlist (from run24's authoritative missing-pairs list) there too.
-mkdirP "/etc"; mkdirP "/etc/permissions"
-for x in assets/permissions/privapp-permissions*.xml; do putP "$x" "/etc/permissions/$(basename "$x")"; done
-putP privapp-permissions-s26.xml "/etc/permissions/privapp-permissions-s26.xml"
+# Product image has only ~123 free inodes (912 total): merge every privapp
+# allowlist into ONE file instead of 139 separate XMLs (run25-27 VERIFY FAIL
+# was inode exhaustion, not a path problem).
+python3 - <<'PY'
+import glob, re
+from collections import defaultdict
+perms = defaultdict(set)
+def harvest(path):
+    x = open(path, encoding='utf-8', errors='replace').read()
+    for m in re.finditer(r'<privapp-permissions package="([^"]+)">(.*?)</privapp-permissions>', x, re.S):
+        for p in re.findall(r'<permission name="([^"]+)"', m.group(2)):
+            perms[m.group(1)].add(p)
+for f in sorted(glob.glob('assets/permissions/privapp-permissions*.xml')): harvest(f)
+harvest('privapp-permissions-s26.xml')
+lines = ['<?xml version="1.0" encoding="utf-8"?>', '<permissions>']
+for pkg in sorted(perms):
+    lines.append(f'    <privapp-permissions package="{pkg}">')
+    for p in sorted(perms[pkg]): lines.append(f'        <permission name="{p}"/>')
+    lines.append('    </privapp-permissions>')
+lines.append('</permissions>')
+open('/tmp/privapp-permissions-s26-merged.xml', 'w').write('\n'.join(lines) + '\n')
+print('merged privapp allowlist:', len(perms), 'packages')
+PY
+putP /tmp/privapp-permissions-s26-merged.xml "/etc/permissions/privapp-permissions-s26.xml"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 
 echo "== 8. identity props: system + product + vendor =="
