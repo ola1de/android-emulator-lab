@@ -132,20 +132,25 @@ echo "== 6. default wallpaper (framework-res left stock) =="
 # cmd wallpaper set, falling back to seeding /data wallpaper files).
 python3 - <<'PY'
 from PIL import Image
+import os
 img=Image.open('assets/media/wallpapers/wallpaper_001.webp').convert('RGB')
 img.save('assets/media/wallpapers/default_wallpaper.png','PNG')
 print("default_wallpaper.png written", img.size)
+if os.path.exists('assets/media/wallpapers/dex_wallpaper_001.webp'):
+    img=Image.open('assets/media/wallpapers/dex_wallpaper_001.webp').convert('RGB')
+    img.save('assets/media/wallpapers/dex_wallpaper.png','PNG')
+    print("dex_wallpaper.png written", img.size)
 PY
 # (PNG ships in the pack / test assets and is pushed via adb at setup;
 #  no product copy needed.)
 
 echo "== 7. Samsung framework graft (system) =="
 # samsung-framework.jar must be the FILTERED build (Samsung-only classes;
-# 36,448 stock-duplicate classes stripped). The unfiltered Samsung framework
+# stock-duplicate classes stripped). The unfiltered Samsung framework
 # shadows stock framework classes via the odrefresh boot-image extension and
 # breaks system_server (run18: APEX arsc parse crash loop). Filtered jar is
-# derived from S942BXXS7BZL3 framework.jar by baksmali/smali surgery
-# (dexwork record: keep 7,067 classes, zero stock overlap).
+# derived from X946BXXS3AZL3 framework.jar by baksmali/smali surgery
+# (dexwork filter_framework.py; zero stock overlap asserted below).
 if [ -f filtered/samsung-framework.jar ]; then
   cp filtered/samsung-framework.jar assets/framework/samsung-framework.jar
   echo "using pre-filtered samsung-framework.jar: $(sha256sum assets/framework/samsung-framework.jar)"
