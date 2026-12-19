@@ -117,8 +117,8 @@ jobs:
           case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
           echo "ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1"
           cd cb3100/base
-          LAB_MODE=1 LAB_TWO_VERSION=1 ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
-            S26_ASSET_BUNDLE="$PWD/bundle-extracted" S26_ASSET_BUNDLE_DIR="$PWD/bundle-extracted" S26_ASSETS_DIR="$PWD/bundle-extracted" \
+          LAB_MODE=1 OUTPUT=lab LAB_TWO_VERSION=1 ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+            S26_ASSET_BUNDLE="$PWD/bundle-extracted/s26-asset-bundle" S26_ASSET_BUNDLE_DIR="$PWD/bundle-extracted/s26-asset-bundle" S26_ASSETS_DIR="$PWD/bundle-extracted/s26-asset-bundle/media" \
             S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
             WAYDROID_OTA_SYSTEM="$WAYDROID_OTA_SYSTEM" WAYDROID_OTA_VENDOR="$WAYDROID_OTA_VENDOR" \
             bash build-image.sh > build-image.log 2>&1 || { tail -n 150 build-image.log; exit 1; }
