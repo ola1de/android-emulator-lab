@@ -1,0 +1,122 @@
+#!/bin/sh
+# s26-provision — S26 app/media provisioning inside a running Waydroid
+# session. Called by s26-firstboot after sys.boot_completed=1.
+#
+#  - U-placement APKs from the bundle placement.json are installed with
+#    `waydroid app install`, falling back to `adb install -r -g`.
+#    Every app gets an INSTALL OK / INSTALL FAIL line in
+#    /var/log/s26-provision.log, copied to /var/lib/s26/provision.log
+#    (persisted) so verdicts survive reboot.
+#  - One UI Home is set as the HOME activity when present.
+#  - Wallpaper and ringtone are set best-effort.
+#  - Slow-stick tier: animation scales 0.5, no aggressive pre-compile.
+#  - Software-render / slow-stick notes are pushed to /sdcard/Download
+#    so the user sees why this PC is slower (honest tiers, no surprises).
+# No accounts are signed in here, ever.
+set -u
+
+BUNDLE="${S26_BUNDLE:-/usr/share/s26/bundle}"
+LOG=/var/log/s26-provision.log
+PLOG=/var/lib/s26/provision.log
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+exec >>"$LOG" 2>&1
+echo "== s26-provision $(date -Is) =="
+
+# Per-PC profile (written by s26-probe before greetd).
+TIER=unknown; RENDER=accelerated
+if [ -f /run/s26/env ]; then
+    # shellcheck disable=SC1091
+    . /run/s26/env
+    TIER="${S26_SPEED_TIER:-unknown}"
+    RENDER="${S26_RENDER_MODE:-accelerated}"
+fi
+echo "speed_tier=$TIER render_mode=$RENDER"
+
+# --- U-placement installs -------------------------------------------------
+if [ -f "$BUNDLE/placement.json" ]; then
+    # Emit "package<TAB>apk" lines for U rows.
+    python3 - "$BUNDLE/placement.json" > /tmp/s26-u-apps.tsv <<'PYEOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for a in data.get("apps", []):
+    if a.get("placement") == "U":
+        print(f"{a['package']}\t{a['apk']}")
+PYEOF
+    while IFS="$(printf '\t')" read -r pkg apk; do
+        [ -n "$pkg" ] || continue
+        path="$BUNDLE/apks/$apk"
+        if [ ! -f "$path" ]; then
+            echo "INSTALL FAIL $pkg (apk missing: $apk)"
+            continue
+        fi
+        if waydroid shell pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
+            echo "INSTALL OK $pkg (already present)"
+            continue
+        fi
+        echo "-- install $pkg ($apk)"
+        if waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
+            echo "INSTALL OK $pkg (waydroid)"
+        elif adb install -r -g "$path" >/tmp/s26-install.out 2>&1; then
+            echo "INSTALL OK $pkg (adb fallback)"
+        else
+            echo "INSTALL FAIL $pkg"
+            cat /tmp/s26-install.out
+        fi
+    done < /tmp/s26-u-apps.tsv
+else
+    echo "no bundle placement.json at $BUNDLE; U installs skipped"
+fi
+
+# --- HOME activity ---------------------------------------------------------
+if waydroid shell pm list packages 2>/dev/null | grep -q com.sec.android.app.launcher; then
+    waydroid shell cmd package set-home-activity com.sec.android.app.launcher/.activities.LauncherActivity 2>/dev/null || \
+    waydroid shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity 2>/dev/null || \
+    echo "set-home-activity failed (launcher present; lab to verify activity name)"
+    echo "home activity set attempt done"
+fi
+
+# --- Wallpaper + ringtone (best-effort) ------------------------------------
+WALLPAPER=""
+if [ -d "$BUNDLE/media/wallpapers" ]; then
+    WALLPAPER=$(find "$BUNDLE/media/wallpapers" -type f | sort | head -1)
+fi
+if [ -n "$WALLPAPER" ] && [ -f "$WALLPAPER" ]; then
+    adb push "$WALLPAPER" /sdcard/Download/s26-wallpaper.webp >/dev/null 2>&1 || true
+    waydroid shell cmd wallpaper set /sdcard/Download/s26-wallpaper.webp 2>/dev/null || \
+        echo "wallpaper cmd unavailable; file left in Download for manual set"
+fi
+waydroid shell settings put system ringtone "content://media/internal/audio/media?title=Over%20the%20Horizon" 2>/dev/null || true
+
+# --- Speed-tier tuning ------------------------------------------------------
+if [ "$TIER" = "slow" ]; then
+    echo "slow stick: animation scale 0.5, background compile left lazy"
+    waydroid shell settings put global window_animation_scale 0.5 2>/dev/null || true
+    waydroid shell settings put global transition_animation_scale 0.5 2>/dev/null || true
+    waydroid shell settings put global animator_duration_scale 0.5 2>/dev/null || true
+    # Deliberately no `cmd package compile` sweep: on slow flash the
+    # compile writes cost more than they save; dexopt stays on-demand.
+fi
+
+# --- Honest-tier notes into Android storage --------------------------------
+if [ "$RENDER" = "software" ] && [ -f /usr/share/s26/notes/safe-graphics.txt ]; then
+    adb push /usr/share/s26/notes/safe-graphics.txt /sdcard/Download/S26-SAFE-GRAPHICS.txt >/dev/null 2>&1 || true
+    echo "software-render note pushed to Download/S26-SAFE-GRAPHICS.txt"
+fi
+if [ "$TIER" = "slow" ] && [ -f /usr/share/s26/notes/slow-stick.txt ] && [ ! -f /var/lib/s26/slow-note-shown ]; then
+    adb push /usr/share/s26/notes/slow-stick.txt /sdcard/Download/S26-SLOW-STICK.txt >/dev/null 2>&1 || true
+    touch /var/lib/s26/slow-note-shown 2>/dev/null || true
+    echo "slow-stick note pushed once to Download/S26-SLOW-STICK.txt"
+fi
+
+# Dual-OS / shared-area note, once (Windows internal, shared not private).
+if [ -f /usr/share/s26/notes/dual-os.txt ] && [ ! -f /var/lib/s26/dual-os-note-shown ]; then
+    adb push /usr/share/s26/notes/dual-os.txt /sdcard/Download/S26-AND-WINDOWS.txt >/dev/null 2>&1 || true
+    touch /var/lib/s26/dual-os-note-shown 2>/dev/null || true
+    echo "dual-os note pushed once to Download/S26-AND-WINDOWS.txt"
+fi
+
+# Persist a copy of the verdict log.
+mkdir -p /var/lib/s26 2>/dev/null || true
+cp "$LOG" "$PLOG" 2>/dev/null || true
+echo "== s26-provision done =="
+cp "$LOG" "$PLOG" 2>/dev/null || true
