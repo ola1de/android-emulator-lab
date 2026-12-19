@@ -199,12 +199,14 @@ for j in semcontextservice.jar semextendedformat.jar semmediatranscoder.jar semw
 done
 cp $SYS/etc/permissions/com.samsung*.xml $SYS/etc/permissions/privapp-permissions-com.samsung*.xml $SYS/etc/permissions/com.sec*.xml assets/permissions/ 2>/dev/null || true
 cp $SYS/etc/floating_feature.xml assets/floating_feature.xml
-BP=$(grep -rl "SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
+BP=$(grep -rl "^ro.product.product.model=SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
+[ -z "$BP" ] && BP=$(grep -rl "^ro.product.model=SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
+[ -z "$BP" ] && BP=$(grep -rl "SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -1) || true
 [ -z "$BP" ] && BP=$SYS/build.prop
 echo "identity build.prop: $BP"
-grep -E "^(ro\.build\.fingerprint|ro\.product\.model|ro\.product\.device|ro\.product\.name|ro\.product\.product\.model|ro\.product\.product\.device|ro\.product\.product\.name|ro\.product\.system\.model|ro\.product\.system\.device|ro\.product\.system\.name|ro\.build\.id|ro\.build\.version\.incremental)=" "$BP" > assets/identity.txt 2>/dev/null || true
+grep -E "^(ro\.build\.fingerprint|ro\.product\.model|ro\.product\.device|ro\.product\.name|ro\.product\.product\.model|ro\.product\.product\.device|ro\.product\.product\.name|ro\.product\.system\.model|ro\.product\.system\.device|ro\.product\.system\.name|ro\.product\.vendor\.model|ro\.product\.vendor\.device|ro\.product\.vendor\.name|ro\.build\.id|ro\.build\.version\.incremental)=" "$BP" > assets/identity.txt 2>/dev/null || true
 # normalize partition-prefixed keys to ro.product.* for the build script
-sed -i -E 's/^ro\.product\.(product|system)\./ro.product./' assets/identity.txt
+sed -i -E 's/^ro\.product\.(product|system|vendor)\./ro.product./' assets/identity.txt
 sort -u assets/identity.txt -o assets/identity.txt
 cat assets/identity.txt
 echo "-- build.prop candidates --"; grep -rl "SM-X946B" fw/tree --include=build.prop 2>/dev/null | head -5 || true
