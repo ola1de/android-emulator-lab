@@ -491,6 +491,7 @@ wait_linux() {
     if serial_has "Failed to boot both|you need to load the kernel"; then jsetp "$prof" boot_evidence "grub-kernel-not-found"; jsetp "$prof" boot_ok "0"; return 1; fi
     if serial_has "CB3100_READY"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "serial:CB3100_READY"; break; fi
     if ssh_up; then T_READY=$(now_s); jsetp "$prof" boot_evidence "ssh-up"; break; fi
+    if serial_has "tab-universal login:"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "serial:getty-login"; break; fi
     if [ $((i % 3)) -eq 0 ]; then
       qemu_screendump "$prof-00c-wait-$i"
       local h=""; [ -f "$SHOTS/$prof-00c-wait-$i.png" ] && h=$(shot_hash "$SHOTS/$prof-00c-wait-$i.png")
@@ -562,6 +563,7 @@ luks_unlock() {
     if serial_has "persistence.*mount|Mounted.*persistence|overlay.*persistence"; then mounted=1; break; fi
     if ssh_up && ssh_guest "mount | grep -qi persistence"; then mounted=1; break; fi
     if serial_has "CB3100_READY"; then mounted=1; break; fi
+    if serial_has "tab-universal login:"; then mounted=1; break; fi
     sleep 5
   done
   local unlock_s=$(( $(now_s) - submit_t ))
@@ -578,10 +580,23 @@ luks_unlock() {
   return 1
 }
 
+serial_diag() { # $1 profile — log in on ttyS0 (lab/lab, LAB_MODE only) and dump guest state to logs/diag-$prof.txt
+  local prof="$1"
+  log "[$prof] serial diagnostics via ttyS0 login"
+  serial_send "lab"; sleep 3
+  serial_send "lab"; sleep 5
+  serial_send "echo CB3100_DIAG_BEGIN; id; ip -br a; systemctl --failed --no-pager; echo ---GREETD---; systemctl status greetd --no-pager -l | head -40; journalctl -b -u greetd --no-pager -n 80; echo ---WAYDROID---; systemctl status waydroid-container --no-pager -l | head -40; journalctl -b -u waydroid-container --no-pager -n 80; echo ---FIRSTBOOT-PROBE---; systemctl status s26-firstboot s26-probe s26-lab-ready --no-pager -l | head -60; journalctl -b -u s26-firstboot -u s26-probe --no-pager -n 80; echo ---SSH---; systemctl status ssh --no-pager -l | head -30; echo ---PS---; ps aux | grep -iE "cage|labwc|greetd|waydroid|s26" | grep -v grep; echo ---RUN---; ls -la /run/s26/ 2>&1; cat /run/s26/env 2>&1; echo ---WDSTATUS---; waydroid status 2>&1 | head -20; echo ---MOUNTS---; mount | grep -iE "persistence|overlay|squashfs"; lsblk -f; echo CB3100_DIAG_END"
+  local i
+  for i in $(seq 1 24); do serial_has "CB3100_DIAG_END" && break; sleep 5; done
+  sed -n '/CB3100_DIAG_BEGIN/,/CB3100_DIAG_END/p' "$SERIAL_LOG" > "$LOGS/diag-$prof.txt" 2>/dev/null || true
+  log "[$prof] serial diag captured: logs/diag-$prof.txt ($(wc -c < "$LOGS/diag-$prof.txt" 2>/dev/null || echo 0) bytes)"
+}
+
 collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-profile, RTC, benchmark
   local prof="$1"
   if ! ssh_up; then
-    jsetp "$prof" ssh_ok "0"; log "[$prof] ssh unavailable; Linux evidence degraded to serial/frames"
+    jsetp "$prof" ssh_ok "0"; log "[$prof] ssh unavailable; running serial diagnostics"
+    serial_diag "$prof"
     return 1
   fi
   jsetp "$prof" ssh_ok "1"; jsetp "$prof" ssh_user "$SSH_USER_USED"
