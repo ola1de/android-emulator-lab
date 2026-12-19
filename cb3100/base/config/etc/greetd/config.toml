@@ -1,4 +1,4 @@
-# greetd — S26 kiosk autologin.
+# greetd — Tab kiosk autologin.
 # initial_session runs once at boot (autologin). If the kiosk exits, greetd
 # falls back to default_session (agreety text greeter) so the user is never
 # locked out of a login prompt.
