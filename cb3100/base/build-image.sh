@@ -1017,6 +1017,14 @@ run_build() {
     local iso
     iso=$(ls "${WORK_DIR}"/live-build/*.hybrid.iso "${WORK_DIR}"/live-build/*.iso 2>/dev/null | head -1)
     [ -n "$iso" ] && [ -f "$iso" ] || die "ISO not produced"
+    # Kernel presence gate: lab run 50494948445 booted GRUB but GRUB
+    # reported /live/vmlinuz not found. Prove the ISO carries the kernel
+    # and initrd before calling the build done.
+    local iso_listing
+    iso_listing=$(xorriso -indev "$iso" -find /live 2>/dev/null || true)
+    echo "$iso_listing" | grep -q '/live/vmlinuz' || die "ISO lacks /live/vmlinuz (listing: $iso_listing)"
+    echo "$iso_listing" | grep -q '/live/initrd.img' || die "ISO lacks /live/initrd.img"
+    log "ISO kernel gate OK: /live/vmlinuz + /live/initrd.img present"
     cp "$iso" "${OUT_DIR}/${ISO_NAME}"
     ( cd "$OUT_DIR" && sha256sum "$ISO_NAME" > "${ISO_NAME}.sha256" )
     log "ISO: ${OUT_DIR}/${ISO_NAME} (edition ${EDITION}, volume ${ISO_VOLUME})"
