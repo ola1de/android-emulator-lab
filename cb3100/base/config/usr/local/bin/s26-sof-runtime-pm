@@ -1,0 +1,43 @@
+#!/bin/sh
+# s26-sof-runtime-pm — Octopus/Fleex SOF idle-freeze fix.
+# SOF re-enables codec runtime PM during late component probe, so an early
+# udev rule is not enough: wait until the sof-glkda7219max card exists, then
+# pin runtime PM off ("on" = always powered) for the PCI audio controller
+# and the HDA codec. Also re-run after resume (see systemd sleep hook).
+set -u
+
+PCI_DEV="0000:00:0e.0"
+# Universal image: this fix is Fleex/Octopus-only. On any other PC the
+# SOF GLK controller (8086:3198) is absent — exit immediately instead of
+# waiting, so generic HDA/USB audio PCs boot without delay.
+if [ ! -d "/sys/bus/pci/devices/${PCI_DEV}" ] || \
+   ! grep -q "0x3198" "/sys/bus/pci/devices/${PCI_DEV}/device" 2>/dev/null; then
+    exit 0
+fi
+TRIES=0
+while [ "$TRIES" -lt 50 ]; do
+    if grep -q "sofglkda7219max" /proc/asound/cards 2>/dev/null; then
+        break
+    fi
+    TRIES=$((TRIES + 1))
+    sleep 0.2
+done
+
+if [ -w "/sys/bus/pci/devices/${PCI_DEV}/power/control" ]; then
+    echo on > "/sys/bus/pci/devices/${PCI_DEV}/power/control" || true
+fi
+
+# HDA codec devices appear as ehdaudio* under the PCI device.
+for codec in /sys/bus/pci/devices/${PCI_DEV}/ehdaudio*/power/control; do
+    [ -w "$codec" ] && echo on > "$codec" || true
+done
+
+# Belt and braces: any ALSA card whose id matches the GLK DA7219 card.
+for card in /sys/class/sound/card*; do
+    [ -f "$card/id" ] || continue
+    if grep -q "sofglkda7219max" "$card/id" 2>/dev/null; then
+        [ -w "$card/device/power/control" ] && echo on > "$card/device/power/control" || true
+    fi
+done
+
+exit 0
