@@ -1,0 +1,46 @@
+Welcome to Tab Open — read this first
+
+This is the OPEN edition: there is no password. Anyone holding this
+stick can read everything in it. That is fine for testing, and it is
+why Open comes first: prove the hardware and apps work, then switch
+to Private for daily use.
+
+The Samsung layer on this stick is Galaxy Tab S12 Ultra software
+running on your PC. Honest limits:
+- There is no S Pen hardware here. Samsung Notes and the other Tab
+  apps work with your mouse and touchpad; pen-only features are not
+  available.
+- Windows can be resized and arranged (DeX-style, best effort). Full
+  Samsung DeX needs parts of a real Tab that a PC does not have, so
+  treat window behaviour as "test it and report".
+- A Tab has no phone dialer or SMS, so this stick has none either.
+  Calls and texts stay on your A56.
+- Knox, Secure Folder, Samsung Pay and Galaxy AI silicon features
+  cannot work on PC hardware.
+
+While you are in Open:
+- Use TEST accounts only. Do not sign in your real accounts here.
+- Keep private photos and documents out of Open. The TAB-SHARED area
+  is also readable by any computer — it is a bridge to Windows, not
+  a private folder.
+- First boot is the slowest (Android prepares the apps). Later boots
+  are faster because that work is saved on the stick.
+
+Testing on the Dell (your checklist):
+- Stick in a USB-A port, ESC at the rabbit splash, choose the USB.
+- Work through the hardware and app checklists: Works / Fails / Partly.
+- Persistence test: change the wallpaper, create a note, shut down
+  properly, boot again — wallpaper, note and Wi-Fi must still be there.
+- ALWAYS shut down fully before removing the stick. Never pull it out
+  while Tab is running.
+- Report back: photo of the Tab home screen, your checklist marks,
+  first-boot time, and anything that looked wrong. Your screen verdict
+  decides, not the lab's.
+
+After Open passes — switch to Private before real accounts:
+1. Back up inside Open with the backup helper (Muse guides you).
+2. Write Tab-Private.iso to the stick and run its setup. You set your
+   passphrase yourself; store the recovery passphrase offline.
+3. Restore your backup into Private, then sign in your real accounts.
+Your Open backup restores into Private fine — the backup format works
+across editions, and Private keeps it encrypted from then on.
