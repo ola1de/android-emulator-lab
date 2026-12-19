@@ -104,7 +104,9 @@ echo "-- apk_list_userdata.txt --"; cat fw/udmnt/apk_list_userdata.txt 2>/dev/nu
 AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 2>/dev/null | tail -1)
 : > assets/core-packages.txt
 KEEP="ClockPackage SamsungCalendar SecCalculator_R Notes40_Removable SBrowser VoiceNote_5.0 SmartReminder SmartThings Tips"
-echo "-- pdp_bkup listing --"; sudo ls fw/udmnt/pdp_bkup 2>/dev/null | head -50 || echo "pdp_bkup list failed"
+echo "-- userdata tree (depth 3) --"; sudo find fw/udmnt -maxdepth 3 2>/dev/null | head -100 || true
+echo "-- pdp_bkup listing --"; sudo ls -la fw/udmnt/pdp_bkup 2>/dev/null | head -50 || echo "pdp_bkup list failed"
+echo "-- kpp listing --"; sudo ls -la fw/udmnt/kpp 2>/dev/null | head -50 || echo "kpp list failed"
 while IFS= read -r line; do
   line=${line%$'\r'}
   dir=$(basename "$(dirname "$line")")
@@ -113,6 +115,9 @@ while IFS= read -r line; do
   for cand in "fw/udmnt/pdp_bkup$line" "fw/udmnt$line" "fw/udmnt/kpp$line"; do
     if sudo test -f "$cand"; then src="$cand"; break; fi
   done
+  if [ -z "$src" ]; then
+    src=$(sudo find fw/udmnt -path "*/$dir/*.apk" 2>/dev/null | head -1)
+  fi
   if [ -z "$src" ]; then echo "core MISSING $dir ($line)"; continue; fi
   sudo cp "$src" /tmp/core.apk
   pkg=$("$AAPT2" dump packagename /tmp/core.apk 2>/dev/null | head -1)
