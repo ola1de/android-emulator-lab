@@ -32,6 +32,17 @@ dismiss_anr() {
     echo "ANR Wait tapped" >> "$LOG"; sleep 3
   fi
 }
+tap_text() { # exact visible text; taps its centre; returns 0 if tapped
+  local txt=$1
+  "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  XY=$("$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -F "text=\"$txt\"" | grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
+  set -- $XY
+  if [ $# -eq 4 ]; then
+    "$ADB" shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 )) >/dev/null 2>&1
+    echo "tap_text '$txt' ok" >> "$LOG"; return 0
+  fi
+  echo "tap_text '$txt' NOT FOUND" >> "$LOG"; return 1
+}
 seed_wallpaper() {
   "$ADB" push s26/assets/media/wallpapers/default_wallpaper.png /sdcard/default_wallpaper.png >/dev/null 2>&1 || "$ADB" push assets/media/wallpapers/default_wallpaper.png /sdcard/default_wallpaper.png >/dev/null 2>&1 || true
   "$ADB" root >/dev/null 2>&1; sleep 2
@@ -75,6 +86,34 @@ dismiss_anr
 "$ADB" shell input keyevent 4
 "$ADB" shell am start -a android.settings.DEVICE_INFO_SETTINGS >/dev/null 2>&1; sleep 4; shot 03-about
 "$ADB" shell input keyevent 3
+
+# --- Settings pass (user request 19 Dec 19:04 WAT): Settings main, About
+# tablet, Software information. Label Samsung vs AOSP honestly by codePath.
+SETPATH=$("$ADB" shell pm path com.android.settings 2>/dev/null | tr -d '\r' | head -1)
+SETCODE=$("$ADB" shell dumpsys package com.android.settings 2>/dev/null | grep -m1 'codePath=' | tr -d '\r')
+echo "SETTINGS pm_path=$SETPATH $SETCODE" >> "$LOG"
+case "$SETCODE" in
+  *SettingsGoogle*) echo "SETTINGS_FLAVOUR=AOSP-Google stock (Samsung SecSettings not live yet)" >> "$LOG";;
+  *product*) echo "SETTINGS_FLAVOUR=SAMSUNG grafted SecSettings" >> "$LOG";;
+  *) echo "SETTINGS_FLAVOUR=unknown" >> "$LOG";;
+esac
+"$ADB" shell am force-stop com.android.settings 2>/dev/null
+"$ADB" logcat -c 2>/dev/null
+"$ADB" shell am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 6
+dismiss_anr
+shot 04-settings
+SPID=$("$ADB" shell pidof com.android.settings 2>/dev/null | tr -d '\r')
+SFATAL=$("$ADB" logcat -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
+echo "SETTINGS pid=${SPID:-none} fatal=$SFATAL" >> "$LOG"
+"$ADB" logcat -d > "$SHOTS/04-settings.logcat.txt" 2>/dev/null
+if ! tap_text "About tablet"; then
+  "$ADB" shell input swipe 960 800 960 300 300; sleep 2
+  tap_text "About tablet" || tap_text "About device" || tap_text "About phone" || true
+fi
+sleep 4; shot 05-about-tablet
+tap_text "Software information" || tap_text "Android version" || true
+sleep 4; shot 06-software-info
+"$ADB" shell input keyevent 3; sleep 2
 
 APPS="com.sec.android.gallery3d com.sec.android.app.myfiles com.samsung.android.app.contacts com.samsung.android.dialer com.sec.android.daemonapp com.samsung.android.app.sketchbook com.samsung.android.app.moments com.samsung.android.app.soundpicker com.samsung.android.app.smartcapture com.samsung.android.smartmirroring com.samsung.android.visionintelligence com.samsung.android.video com.sec.android.app.magnifier com.samsung.android.themestore com.sec.android.app.samsungapps com.sec.android.app.camera com.samsung.android.dynamiclock com.samsung.android.wallpaper.live com.google.android.apps.aiwallpapers com.samsung.android.callassistant com.samsung.android.app.interpreter com.samsung.android.app.vex.scanner com.samsung.videoscan com.samsung.android.app.paynow com.samsung.android.game.gametools com.samsung.android.bixby.agent com.sec.android.app.soundalive com.sec.hearingadjust com.samsung.android.app.clipboardedge com.samsung.android.privacydashboard com.samsung.android.app.notes com.samsung.android.desktopmode"
 if [ -f "$PWD/s26/assets/core-packages.txt" ]; then APPS="$APPS $(tr '\n' ' ' < "$PWD/s26/assets/core-packages.txt")"; fi
