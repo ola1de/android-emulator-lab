@@ -416,6 +416,6 @@ ls assets/apks/ | wc -l; ls assets/permissions/ | wc -l; du -sh assets
 # Free runner disk for build + emulator userdata (run45: emulator FATAL
 # "Not enough space to create userdata partition" after harvest left the
 # firmware trees and preload zips on disk).
-rm -rf fw/tree fw/lp fw/csctree fw/cscx fw/s26tree fw/s26lp /tmp/s26corezip /tmp/s26apps_apks.zip /tmp/corezip /tmp/apps_apks.zip
+sudo rm -rf fw/tree fw/lp fw/csctree fw/cscx fw/s26tree fw/s26lp /tmp/s26corezip /tmp/s26apps_apks.zip /tmp/corezip /tmp/apps_apks.zip 2>/dev/null || rm -rf fw/tree fw/lp fw/csctree fw/cscx fw/s26tree fw/s26lp /tmp/s26corezip /tmp/s26apps_apks.zip /tmp/corezip /tmp/apps_apks.zip 2>/dev/null || true
 df -h . | tail -1
 echo HARVEST_DONE
