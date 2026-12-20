@@ -52,6 +52,15 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     bc=$(waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     echo "boot_completed=${bc:-?} $(date -Is)"
     if [ "$bc" = "1" ]; then
+        # Lab images only: adbd TCP for the test harness. Firstboot props
+        # race the container auto-start, so enable explicitly once up.
+        if [ -f /etc/s26-lab-mode ] && [ ! -f "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" ]; then
+            waydroid shell -- setprop service.adb.tcp.port 5555 2>/dev/null || true
+            waydroid shell -- stop adbd 2>/dev/null || true
+            waydroid shell -- start adbd 2>/dev/null || true
+            touch "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" 2>/dev/null || true
+            echo "lab: adbd TCP 5555 enabled"
+        fi
         # Fullscreen takeover: show-full-ui presents the Android UI as
         # the single cage client. It blocks while the UI is up.
         if waydroid show-full-ui; then
