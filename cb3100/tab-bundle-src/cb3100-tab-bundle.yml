@@ -43,9 +43,10 @@ jobs:
           rm -rf /tmp/sem-stub-classes && mkdir -p /tmp/sem-stub-classes
           find "$SRC" -name '*.java' > /tmp/sem-stub-sources.txt
           cat /tmp/sem-stub-sources.txt
-          javac --release 8 -d /tmp/sem-stub-classes @/tmp/sem-stub-sources.txt
           ANDROID_JAR=$(ls $ANDROID_HOME/platforms/*/android.jar 2>/dev/null | sort | tail -1 || true)
-          if [ -n "$ANDROID_JAR" ]; then LIBARG="--lib $ANDROID_JAR"; else LIBARG=""; fi
+          test -n "$ANDROID_JAR" || { echo "android.jar required to compile sem-stub (SemDvfsManager references android.content.Context)"; exit 1; }
+          javac --release 8 -cp "$ANDROID_JAR" -d /tmp/sem-stub-classes @/tmp/sem-stub-sources.txt
+          LIBARG="--lib $ANDROID_JAR"
           echo "d8 lib: ${ANDROID_JAR:-none}"
           "$D8" --min-api 26 $LIBARG --output cb3100/tab-bundle-src/sem-stub.jar $(find /tmp/sem-stub-classes -name '*.class')
           ls -l cb3100/tab-bundle-src/sem-stub.jar
@@ -53,6 +54,9 @@ jobs:
           DEXSTR=$(unzip -p cb3100/tab-bundle-src/sem-stub.jar classes.dex | strings)
           echo "$DEXSTR" | grep -q 'SemSystemProperties' || { echo "sem-stub dex missing SemSystemProperties"; exit 1; }
           echo "$DEXSTR" | grep -q 'SemCscFeature' || { echo "sem-stub dex missing SemCscFeature"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemGameManager' || { echo "sem-stub dex missing SemGameManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemDvfsManager' || { echo "sem-stub dex missing SemDvfsManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'getSalesCode' || { echo "sem-stub dex missing getSalesCode"; exit 1; }
           echo "sem-stub.jar OK (bootclasspath stub dex verified)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
