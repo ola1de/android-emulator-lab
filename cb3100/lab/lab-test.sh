@@ -394,7 +394,7 @@ start_qemu() {
   rm -f "$MON_SOCK" "$SER_SOCK"; : > "$SERIAL_LOG"
   local -a args=(
     -machine q35,accel=kvm -cpu "$cpu" -m "$ram" -smp "$smp"
-    -display none
+    -display egl-headless
     -monitor "unix:$MON_SOCK,server,nowait"
     -chardev "socket,id=ser0,path=$SER_SOCK,server=on,wait=off,logfile=$SERIAL_LOG,logappend=on"
     -serial chardev:ser0
@@ -405,7 +405,7 @@ start_qemu() {
     -device virtio-rng-pci -no-reboot
   )
   case "$gpu" in
-    virtio-gpu-pci) args+=(-device "virtio-gpu-pci,xres=$xres,yres=$yres") ;;
+    virtio-gpu-pci) args+=(-device "virtio-gpu-gl-pci,xres=$xres,yres=$yres") ;;
     std) args+=(-device "VGA,vgamem_mb=64") ;;
     *) args+=(-device "$gpu") ;;
   esac
@@ -700,7 +700,7 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
 
 wait_android() { # $1 profile
   local prof="$1"
-  local tries=60
+  local tries=90
   # No kiosk evidence (ssh down + getty boot): Android session cannot be
   # up without a compositor; cap the wait so the matrix keeps moving.
   if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
@@ -721,7 +721,18 @@ wait_android() { # $1 profile
   done
   if [ -z "$ADB_TARGET" ]; then
     jsetp "$prof" waydroid_ok "0"; jsetp "$prof" live_container_started "0"
-    log "[$prof] Waydroid adb never up — container failure evidence in logs/waydroid-container-$prof.txt"
+    log "[$prof] Waydroid adb never up — capturing Android diagnostics via ssh"
+    if ssh_up; then
+      {
+        echo "== waydroid status =="; ssh_guest 'waydroid status 2>&1'
+        echo "== boot_completed =="; ssh_guest 'waydroid shell getprop sys.boot_completed 2>&1'
+        echo "== android ps =="; ssh_guest 'waydroid shell ps -A 2>&1 | head -60'
+        echo "== logcat tail =="; ssh_guest 'waydroid shell logcat -d -t 400 2>&1 | tail -200'
+        echo "== waydroid log tail =="; ssh_guest 'tail -120 /var/lib/waydroid/waydroid.log 2>&1'
+        echo "== session log =="; ssh_guest 'cat /run/user/1000/s26-session.log 2>&1 | tail -80'
+        echo "== dmesg tail =="; ssh_sudo "dmesg | tail -80"
+      } > "$LOGS/android-diag-$prof.txt" 2>&1 || true
+    fi
     qemu_screendump "$prof-02-waydroid-failed"; return 1
   fi
   T_ANDROID=$(now_s)
