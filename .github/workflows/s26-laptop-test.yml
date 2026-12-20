@@ -71,7 +71,7 @@ jobs:
           abi.type=x86_64
           avd.ini.displayname=$disp
           avd.ini.encoding=UTF-8
-          disk.dataPartition.size=16G
+          disk.dataPartition.size=8G
           hw.accelerometer=yes
           hw.audioInput=yes
           hw.battery=yes
@@ -98,6 +98,9 @@ jobs:
           INI
           done
           $ANDROID_HOME/emulator/emulator -list-avds
+          # Free disk for emulator userdata (run45/48: FATAL not enough space)
+          rm -rf s26/build/work s26/base s26/build/out
+          df -h . | tail -1
       - name: Boot + screenshot test
         timeout-minutes: 45
         run: bash s26/test/s26-laptop-test.sh
