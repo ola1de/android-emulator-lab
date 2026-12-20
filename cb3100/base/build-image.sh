@@ -728,6 +728,7 @@ openssl
 git
 waydroid
 lxc
+erofs-utils
 python3-gbinder
 python3-trio
 nftables
@@ -805,11 +806,15 @@ EOF
         [ -f config/includes.chroot/usr/share/s26/bundle/placement.json ] || die "bundle copy failed: placement.json missing in includes.chroot"
         log "staging Waydroid overlay from bundle placement.json"
         # Samsung bootclasspath stub: s26-stage-overlay reads
-        # init.environ.rc out of the system image (debugfs) and stages a
-        # BOOTCLASSPATH-patched copy into the overlay. debugfs comes from
-        # e2fsprogs; install it in the build container if absent.
-        command -v debugfs >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq e2fsprogs; } \
-            || die "debugfs (e2fsprogs) unavailable; cannot patch init.environ.rc"
+        # init.environ.rc out of the system image and stages a
+        # BOOTCLASSPATH-patched copy into the overlay. The image may be
+        # ext4 (debugfs), EROFS (fsck.erofs) or Android-sparse
+        # (simg2img); install the readers in the build container.
+        if ! command -v debugfs >/dev/null 2>&1 || ! command -v fsck.erofs >/dev/null 2>&1 || ! command -v simg2img >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y -qq e2fsprogs erofs-utils android-sdk-libsparse-utils \
+                || log "image-reader install incomplete; stage-overlay will report what it cannot read"
+        fi
+        command -v debugfs >/dev/null 2>&1 || log "debugfs absent (ext4 images would need loop mount)"
         python3 -u "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
             --bundle "$BUNDLE_DIR" \
             --overlay config/includes.chroot/var/lib/waydroid/overlay \
