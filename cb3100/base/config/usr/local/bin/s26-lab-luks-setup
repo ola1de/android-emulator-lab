@@ -59,8 +59,8 @@ fi
 
 write_conf() {
     cat > "$1/persistence.conf" <<'EOF'
-/home union
-/var/lib/waydroid union
+/home bind
+/var/lib/waydroid bind
 /var/lib/s26 bind
 /var/lib/bluetooth bind
 /etc/NetworkManager/system-connections bind
