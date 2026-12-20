@@ -558,7 +558,10 @@ luks_unlock() {
     else
       jsetp "$prof" "wrong_pass_${w}_retry_evidence" "NO cryptsetup rejection in serial (frame $prof-00l-wrong-pass-$w.png inspect manually)"
     fi
-    if ! serial_has "Linux version"; then
+    if ! serial_has "Linux version|Please unlock|Enter passphrase|passphrase for|No key available|Begin: Running|initramfs"; then
+      # Kernel-booted evidence: the initramfs LUKS prompt itself (the
+      # "Linux version" banner is suppressed by quiet+loglevel=3 on
+      # serial; runs 50534525504/50557511785 false-invalidated on it).
       jsetp "$prof" "wrong_pass_${w}_still_locked" "0-NO-KERNEL-BOOT-PROOF-INVALID"; locked_all=0
     elif serial_has "CB3100_READY" || ssh_up; then
       jsetp "$prof" "wrong_pass_${w}_still_locked" "0-BOOTED-DESPITE-WRONG-PASS"; locked_all=0
@@ -1565,7 +1568,7 @@ run_tab_install() { # $1 logname $2 timeout-secs $3 installer-args-string; sets 
   tail -n 15 "$LOGS/$logname" | tee -a "$MAIN_LOG"
 }
 
-guest_target_dev() { ssh_guest lsblk -dno NAME,TYPE,RM 2>/dev/null | awk '$2 == "disk" && $3 == "0" { print $1; exit }' | tr -d '\r'; }
+guest_target_dev() { ssh_guest lsblk -dno NAME,TYPE,RM 2>/dev/null | awk '$2 == "disk" && $3 == "0" && $1 !~ /^zram/ { print $1; exit }' | tr -d '\r'; }
 guest_boot_dev() {
   local src pk
   src=$(ssh_guest findmnt -no SOURCE /run/live/medium 2>/dev/null | tr -d '\r' | head -1)
