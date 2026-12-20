@@ -1,0 +1,740 @@
+#!/bin/sh
+# tab-install — install Tab onto this PC's internal disk.
+#
+# Runs from the Tab USB live session as root (sudo tab-install, or the
+# "Install Tab to this PC" desktop entry in the fallback desktop).
+# Two modes:
+#   replace    erase the chosen disk: GPT with a 512MB EFI System
+#              Partition + Tab root (Open: plain ext4; Private: LUKS2
+#              root with a separate unencrypted 1GB /boot partition,
+#              the standard Debian encrypted-root layout, so the
+#              passphrase is asked once, by the initramfs).
+#   alongside  keep Windows: reuse the existing ESP, create the Tab
+#              root partition in the largest free space (or in a
+#              partition the user names twice), add a Windows entry
+#              to the Tab boot menu. NTFS partitions are never
+#              resized, formatted, or written to. If there is no
+#              free space of 10GB or more, the installer stops and
+#              tells the user to shrink Windows in Windows Disk
+#              Management first.
+#
+# Safety guards (all enforced before anything is written):
+#   * the USB disk this live session booted from is refused;
+#   * removable disks are refused unless the user types exactly
+#     "OVERRIDE REMOVABLE <diskname>";
+#   * the exact disk name and the mode word must be typed;
+#   * a final summary must be confirmed by typing INSTALL;
+#   * alongside partition choice must be typed twice.
+#
+# Private: LUKS2 (argon2id, 2000ms) with the user's passphrase plus a
+# generated recovery passphrase as a second key slot. Both are
+# verified before the install proceeds; the recovery passphrase is
+# shown once and must be written down. Passphrases are read with
+# terminal echo off, kept only in 0600 key files on tmpfs, shredded
+# after use, and never logged or echoed.
+#
+# Lab mode (LAB_MODE images only, /etc/s26-lab-mode present):
+#   TAB_INSTALL_LAB=1 tab-install --lab --disk /dev/vdb \
+#     --mode replace|alongside [--partition /dev/vdb3] \
+#     --edition open|private [--passphrase-file <file>] \
+#     --confirm <diskname> --confirm-mode <mode> \
+#     --confirm-install INSTALL [--confirm-partition <partname>] \
+#     [--override-removable "OVERRIDE REMOVABLE <diskname>"]
+# The same refusal logic runs; a refusal prints REFUSED and exits
+# nonzero. The lab passphrase file is harness-created and ephemeral;
+# the generated recovery passphrase is written to
+# <passphrase-file>.recovery (0600, lab only) instead of the screen.
+set -u
+
+ROOTMNT=/mnt/tab-install-root
+KEYDIR=""
+SUCCESS=0
+LUKS_OPEN=0
+MOUNTED_ESP=0
+MOUNTED_BOOT=0
+MOUNTED_ROOT=0
+MOUNTED_BINDS=0
+STTY_SAVED=""
+
+say() { printf '[tab-install] %s\n' "$*"; }
+die() { printf '[tab-install] ERROR: %s\n' "$*" >&2; exit 1; }
+refuse() { printf 'REFUSED: %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+    [ -n "$STTY_SAVED" ] && stty "$STTY_SAVED" 2>/dev/null
+    if [ "$MOUNTED_BINDS" = "1" ]; then
+        umount "$ROOTMNT/dev/pts" 2>/dev/null
+        umount "$ROOTMNT/run" 2>/dev/null
+        umount "$ROOTMNT/sys" 2>/dev/null
+        umount "$ROOTMNT/proc" 2>/dev/null
+        umount "$ROOTMNT/dev" 2>/dev/null
+    fi
+    [ "$MOUNTED_ESP" = "1" ] && umount "$ROOTMNT/boot/efi" 2>/dev/null
+    [ "$MOUNTED_BOOT" = "1" ] && umount "$ROOTMNT/boot" 2>/dev/null
+    [ "$MOUNTED_ROOT" = "1" ] && umount "$ROOTMNT" 2>/dev/null
+    [ "$LUKS_OPEN" = "1" ] && cryptsetup close tabroot 2>/dev/null
+    if [ -n "$KEYDIR" ] && [ -d "$KEYDIR" ]; then
+        shred -u "$KEYDIR"/*.key 2>/dev/null || rm -f "$KEYDIR"/*.key
+        rmdir "$KEYDIR" 2>/dev/null
+    fi
+    if [ "$SUCCESS" != "1" ]; then
+        printf '[tab-install] Install did not finish. Nothing was left mounted.\n' >&2
+    fi
+}
+trap cleanup EXIT
+
+# --- small helpers ---------------------------------------------------------
+part_dev() { # disk-path partition-number -> partition device path
+    case "$1" in
+        *[0-9]) printf '%sp%s\n' "$1" "$2" ;;
+        *)      printf '%s%s\n' "$1" "$2" ;;
+    esac
+}
+disk_of() { # device path -> parent disk name (or own name for a disk)
+    _pk=$(lsblk -no PKNAME "$1" 2>/dev/null | head -1)
+    if [ -n "$_pk" ]; then printf '%s\n' "$_pk"; else basename "$1"; fi
+}
+part_num() { # partition device path -> partition number
+    _n=$(lsblk -no PARTN "$1" 2>/dev/null | head -1)
+    case "$_n" in ''|*[!0-9]*) printf '%s\n' "$1" | sed 's/.*[^0-9]\([0-9][0-9]*\)$/\1/' ;; *) printf '%s\n' "$_n" ;; esac
+}
+dev_size_b() { lsblk -bdno SIZE "$1" 2>/dev/null | head -1; }
+uuid_of() { blkid -s UUID -o value "$1" 2>/dev/null | head -1; }
+gib() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
+
+read_line() { # prompt -> echoes input on stdout via $REPLY_LINE
+    printf '%s' "$1"
+    IFS= read -r REPLY_LINE || REPLY_LINE=""
+}
+
+# --- argument parsing -------------------------------------------------------
+LAB=0
+A_DISK=""; A_MODE=""; A_PARTITION=""; A_EDITION=""; A_PASSFILE=""
+A_CONFIRM=""; A_CONFIRM_MODE=""; A_CONFIRM_INSTALL=""; A_CONFIRM_PARTITION=""
+A_OVERRIDE_REMOVABLE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lab) LAB=1 ;;
+        --disk) A_DISK="${2:-}"; shift ;;
+        --mode) A_MODE="${2:-}"; shift ;;
+        --partition) A_PARTITION="${2:-}"; shift ;;
+        --edition) A_EDITION="${2:-}"; shift ;;
+        --passphrase-file) A_PASSFILE="${2:-}"; shift ;;
+        --confirm) A_CONFIRM="${2:-}"; shift ;;
+        --confirm-mode) A_CONFIRM_MODE="${2:-}"; shift ;;
+        --confirm-install) A_CONFIRM_INSTALL="${2:-}"; shift ;;
+        --confirm-partition) A_CONFIRM_PARTITION="${2:-}"; shift ;;
+        --override-removable) A_OVERRIDE_REMOVABLE="${2:-}"; shift ;;
+        *) refuse "unknown argument: $1" ;;
+    esac
+    shift
+done
+
+if [ "$LAB" = "1" ]; then
+    [ "${TAB_INSTALL_LAB:-}" = "1" ] || refuse "lab mode requires TAB_INSTALL_LAB=1"
+    [ -f /etc/s26-lab-mode ] || refuse "lab mode is only available on lab images"
+    say "lab mode (non-interactive; same refusal logic as interactive)"
+fi
+
+# --- preconditions ----------------------------------------------------------
+[ "$(id -u)" = "0" ] || die "tab-install must run as root. Use: sudo tab-install"
+
+MED=""
+for _m in /run/live/medium /lib/live/mount/medium; do
+    if [ -f "$_m/live/filesystem.squashfs" ]; then MED="$_m"; break; fi
+done
+[ -n "$MED" ] || die "Tab live medium not found. Run tab-install from the Tab USB live session."
+SQ="$MED/live/filesystem.squashfs"
+KFILE=$(ls "$MED"/live/vmlinuz-* 2>/dev/null | sort -V | tail -1)
+[ -n "$KFILE" ] || die "no kernel found on the live medium ($MED/live/vmlinuz-*)"
+KVER=${KFILE##*vmlinuz-}
+IFILE="$MED/live/initrd.img-$KVER"
+[ -f "$IFILE" ] || die "initrd $IFILE not found on the live medium"
+
+for _t in lsblk parted partprobe blkid mkfs.ext4 mkfs.vfat grub-install findmnt; do
+    command -v "$_t" >/dev/null 2>&1 || die "required tool missing: $_t (this USB image is incomplete)"
+done
+if ! command -v unsquashfs >/dev/null 2>&1 && ! command -v rsync >/dev/null 2>&1; then
+    die "neither unsquashfs nor rsync is available (this USB image is incomplete)"
+fi
+
+# Boot disk: the disk hosting the live medium. Never install onto it.
+MEDSRC=$(findmnt -no SOURCE "$MED" 2>/dev/null | head -1)
+[ -n "$MEDSRC" ] || MEDSRC=$(awk -v m="$MED" '$2 == m { print $1; exit }' /proc/mounts)
+BOOTDISK=""
+[ -n "$MEDSRC" ] && BOOTDISK=$(disk_of "$MEDSRC")
+[ -n "$BOOTDISK" ] || die "could not determine which disk this live session booted from; refusing to continue"
+say "live medium: $MED (source ${MEDSRC:-?}); boot disk: $BOOTDISK (refused as a target)"
+
+LIVE_EDITION=$(cat /usr/share/s26/edition 2>/dev/null || echo open)
+case "$LIVE_EDITION" in private|open) ;; *) LIVE_EDITION=open ;; esac
+LABIMG=0
+[ -f /etc/s26-lab-mode ] && LABIMG=1
+
+# --- choose target disk ------------------------------------------------------
+DISKNAME=""; MODE=""; EDITION=""; CHOSEN_PART=""
+if [ "$LAB" = "1" ]; then
+    [ -n "$A_DISK" ] || refuse "lab mode requires --disk"
+    DISKNAME=$(basename "$A_DISK")
+    MODE="$A_MODE"
+    EDITION="$A_EDITION"
+    CHOSEN_PART="$A_PARTITION"
+    case "$MODE" in replace|alongside) ;; *) refuse "lab mode requires --mode replace|alongside" ;; esac
+    case "$EDITION" in private|open) ;; *) refuse "lab mode requires --edition open|private" ;; esac
+    [ "$A_CONFIRM" = "$DISKNAME" ] || refuse "disk confirmation mismatch (typed '${A_CONFIRM:-<none>}', disk is '$DISKNAME')"
+    [ "$A_CONFIRM_MODE" = "$MODE" ] || refuse "mode confirmation mismatch (typed '${A_CONFIRM_MODE:-<none>}', mode is '$MODE')"
+    [ "$A_CONFIRM_INSTALL" = "INSTALL" ] || refuse "final INSTALL confirmation missing or mismatched"
+    if [ -n "$CHOSEN_PART" ]; then
+        [ "$A_CONFIRM_PARTITION" = "$(basename "$CHOSEN_PART")" ] || refuse "partition confirmation mismatch for $CHOSEN_PART"
+    fi
+    if [ "$EDITION" = "private" ]; then
+        [ -n "$A_PASSFILE" ] && [ -f "$A_PASSFILE" ] || refuse "private lab install requires --passphrase-file <existing file>"
+    fi
+else
+    say "Disks on this PC:"
+    lsblk -d -o NAME,MODEL,SIZE,RM,TYPE
+    echo
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS
+    echo
+    say "The disk named $BOOTDISK is the Tab USB you booted from; it cannot be chosen."
+    read_line "Type the disk name to install Tab onto (for example nvme0n1), or q to quit: "
+    [ "$REPLY_LINE" = "q" ] && { say "Cancelled. Nothing was changed."; SUCCESS=1; exit 0; }
+    DISKNAME=$(basename "$REPLY_LINE")
+    read_line "Type replace (erase the whole disk) or alongside (keep Windows): "
+    MODE="$REPLY_LINE"
+    case "$MODE" in replace|alongside) ;; *) refuse "mode must be exactly 'replace' or 'alongside' (got '$MODE')" ;; esac
+    read_line "Edition: this USB is Tab $LIVE_EDITION. Press Enter to install $LIVE_EDITION, or type open or private: "
+    EDITION="$REPLY_LINE"
+    [ -n "$EDITION" ] || EDITION="$LIVE_EDITION"
+    case "$EDITION" in private|open) ;; *) refuse "edition must be 'open' or 'private' (got '$EDITION')" ;; esac
+fi
+
+case "$DISKNAME" in ''|*[!a-zA-Z0-9_-]*) refuse "invalid disk name: '$DISKNAME'" ;; esac
+DISK="/dev/$DISKNAME"
+[ -b "$DISK" ] || refuse "$DISK is not a block device"
+DTYPE=$(lsblk -dno TYPE "$DISK" 2>/dev/null | head -1)
+[ "$DTYPE" = "disk" ] || refuse "$DISK is not a whole disk (type: ${DTYPE:-unknown})"
+
+# Refusal (a): boot disk.
+[ "$DISKNAME" != "$BOOTDISK" ] || refuse "$DISK is the disk this live session booted from (the Tab USB). Choose the PC's internal disk instead."
+
+# Refusal (b): removable disks need the exact override phrase.
+RM=$(lsblk -dno RM "$DISK" 2>/dev/null | head -1)
+if [ "$RM" = "1" ]; then
+    WANT_OVERRIDE="OVERRIDE REMOVABLE $DISKNAME"
+    if [ "$LAB" = "1" ]; then
+        [ "$A_OVERRIDE_REMOVABLE" = "$WANT_OVERRIDE" ] || refuse "$DISK is removable. Installing to removable media requires the override: $WANT_OVERRIDE"
+    else
+        say "WARNING: $DISK is a removable disk. Tab is normally installed to the internal disk."
+        read_line "To install to this removable disk anyway, type exactly: $WANT_OVERRIDE : "
+        [ "$REPLY_LINE" = "$WANT_OVERRIDE" ] || refuse "removable-disk override not given for $DISK"
+    fi
+    say "removable-disk override accepted for $DISK"
+fi
+
+# Refuse while any target partition is mounted or in use as swap.
+for _p in $(lsblk -ln -o NAME "$DISK" 2>/dev/null | tail -n +2); do
+    _mp=$(findmnt -no TARGET "/dev/$_p" 2>/dev/null | head -1)
+    [ -z "$_mp" ] || refuse "/dev/$_p is mounted at $_mp. Unmount it first, then run tab-install again."
+done
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q "^$DISK"; then
+    refuse "a partition of $DISK is active swap. Turn swap off first, then run tab-install again."
+fi
+
+DISK_B=$(dev_size_b "$DISK")
+[ -n "$DISK_B" ] || die "could not read the size of $DISK"
+DISK_MODEL=$(lsblk -dno MODEL "$DISK" 2>/dev/null | head -1)
+say "target: $DISK (${DISK_MODEL:-unknown model}, $(gib "$DISK_B") GiB), mode=$MODE, edition=$EDITION"
+if [ "$DISK_B" -lt 21474836480 ]; then
+    say "WARNING: $DISK is under 20GB. Tab will use most of it; this is expected on the 16GB Dell Chromebook 3100."
+fi
+
+# Minimum root size: 10GB. Replace needs ESP 512MB (+1GB /boot for Private).
+MIN_ROOT_B=10737418240
+if [ "$MODE" = "replace" ]; then
+    _need=$MIN_ROOT_B
+    _need=$((_need + 536870912))
+    [ "$EDITION" = "private" ] && _need=$((_need + 1073741824))
+    [ "$DISK_B" -ge "$_need" ] || die "$DISK is too small: Tab needs at least $(gib "$_need") GiB for a $EDITION replace install. Nothing was changed."
+fi
+
+# --- alongside planning ------------------------------------------------------
+ESPDEV=""; BOOTDEV=""; ROOTDEV=""; LABELTYPE=""; NTFSDEV=""
+FREE_START_B=0; FREE_END_B=0; FREE_SIZE_B=0
+if [ "$MODE" = "alongside" ]; then
+    LABELTYPE=$(parted -m -s "$DISK" unit B print 2>/dev/null | awk -F: 'NR == 2 { print $6 }')
+    # Largest free extent.
+    _free=$(parted -m -s "$DISK" unit B print free 2>/dev/null | awk -F: '$5 == "free" { s = $2; e = $3; z = $4; gsub(/B/, "", s); gsub(/B/, "", e); gsub(/B/, "", z); print z, s, e }' | sort -nr | head -1)
+    if [ -n "$_free" ]; then
+        FREE_SIZE_B=$(printf '%s' "$_free" | awk '{ print $1 }')
+        FREE_START_B=$(printf '%s' "$_free" | awk '{ print $2 }')
+        FREE_END_B=$(printf '%s' "$_free" | awk '{ print $3 }')
+    fi
+    say "largest free space on $DISK: $(gib "${FREE_SIZE_B:-0}") GiB"
+    # ESP detection (GPT/UEFI): ESP partition type GUID, or a FAT32
+    # partition containing an EFI directory.
+    for _p in $(lsblk -ln -o NAME "$DISK" 2>/dev/null | tail -n +2); do
+        _pt=$(lsblk -no PARTTYPE "/dev/$_p" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')
+        if [ "$_pt" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]; then ESPDEV="/dev/$_p"; break; fi
+    done
+    if [ -z "$ESPDEV" ]; then
+        for _p in $(lsblk -ln -o NAME "$DISK" 2>/dev/null | tail -n +2); do
+            _fs=$(blkid -s TYPE -o value "/dev/$_p" 2>/dev/null)
+            [ "$_fs" = "vfat" ] || continue
+            _probe=$(mktemp -d)
+            if mount -o ro "/dev/$_p" "$_probe" 2>/dev/null; then
+                if [ -d "$_probe/EFI/Microsoft/Boot" ] || [ -d "$_probe/EFI/BOOT" ]; then ESPDEV="/dev/$_p"; fi
+                umount "$_probe" 2>/dev/null
+            fi
+            rmdir "$_probe" 2>/dev/null
+            [ -n "$ESPDEV" ] && break
+        done
+    fi
+    # Largest NTFS partition (Windows; MBR chainload target + evidence).
+    _best=0
+    for _p in $(lsblk -ln -o NAME "$DISK" 2>/dev/null | tail -n +2); do
+        _fs=$(blkid -s TYPE -o value "/dev/$_p" 2>/dev/null)
+        [ "$_fs" = "ntfs" ] || continue
+        _sz=$(dev_size_b "/dev/$_p")
+        if [ -n "$_sz" ] && [ "$_sz" -gt "$_best" ]; then _best="$_sz"; NTFSDEV="/dev/$_p"; fi
+    done
+    if [ "$LABELTYPE" = "gpt" ] && [ -z "$ESPDEV" ]; then
+        die "no EFI System Partition found on $DISK. Alongside install needs the Windows ESP to reuse. Nothing was changed."
+    fi
+    [ -n "$ESPDEV" ] && say "existing ESP: $ESPDEV (will be reused, never formatted)"
+    [ -n "$NTFSDEV" ] && say "Windows NTFS partition: $NTFSDEV (will not be touched)"
+
+    # Root placement: free extent or a twice-named existing partition.
+    NEED_FREE_B=$MIN_ROOT_B
+    [ "$EDITION" = "private" ] && NEED_FREE_B=$((MIN_ROOT_B + 1073741824))
+    if [ "$LAB" != "1" ] && [ -z "$CHOSEN_PART" ]; then
+        lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL "$DISK"
+        read_line "Type free to use the largest free space, or type a partition name (for example ${DISKNAME}3 or ${DISKNAME}p3) to erase and use that partition: "
+        if [ "$REPLY_LINE" != "free" ]; then
+            CHOSEN_PART="/dev/$(basename "$REPLY_LINE")"
+            read_line "Type the partition name again to confirm $(basename "$CHOSEN_PART") will be ERASED and used for Tab: "
+            [ "$REPLY_LINE" = "$(basename "$CHOSEN_PART")" ] || refuse "partition confirmation mismatch for $CHOSEN_PART"
+        fi
+    fi
+    if [ -n "$CHOSEN_PART" ]; then
+        [ -b "$CHOSEN_PART" ] || refuse "$CHOSEN_PART is not a block device"
+        [ "$(disk_of "$CHOSEN_PART")" = "$DISKNAME" ] || refuse "$CHOSEN_PART does not belong to $DISK"
+        [ "$CHOSEN_PART" != "$ESPDEV" ] || refuse "$CHOSEN_PART is the EFI System Partition; it cannot be used as the Tab root"
+        _psz=$(dev_size_b "$CHOSEN_PART")
+        [ -n "$_psz" ] && [ "$_psz" -ge "$MIN_ROOT_B" ] || refuse "$CHOSEN_PART is smaller than 10GB; Tab needs a root partition of 10GB or more"
+        _pmp=$(findmnt -no TARGET "$CHOSEN_PART" 2>/dev/null | head -1)
+        [ -z "$_pmp" ] || refuse "$CHOSEN_PART is mounted at $_pmp. Unmount it first."
+        ROOTDEV="$CHOSEN_PART"
+        say "Tab root will use existing partition $ROOTDEV ($(gib "$_psz") GiB); it will be erased"
+        if [ "$EDITION" = "private" ]; then
+            # Private needs an unencrypted /boot: carve 1GB from free
+            # space if there is any, else stop plainly.
+            if [ "${FREE_SIZE_B:-0}" -ge 1073741824 ]; then
+                say "Private /boot: 1GiB will be created in the free space"
+            else
+                die "Tab Private needs 1GB of free space for its unencrypted /boot partition, and $DISK has none free. Shrink your Windows partition in Windows Disk Management first (leave at least 1GB unallocated), then run tab-install again. Nothing was changed."
+            fi
+        fi
+    else
+        if [ "${FREE_SIZE_B:-0}" -lt "$NEED_FREE_B" ]; then
+            say "STOP: $DISK has no free space of 10GB or more (largest free space: $(gib "${FREE_SIZE_B:-0}") GiB)."
+            say "Tab never shrinks Windows partitions itself. To make room:"
+            say "  1. Boot Windows and open Disk Management."
+            say "  2. Right-click the Windows (C:) partition and choose Shrink Volume."
+            say "  3. Shrink it by at least 12288 MB (12GB), leaving the space Unallocated."
+            say "  4. Boot the Tab USB again and run tab-install."
+            die "no room for Tab alongside Windows yet. Nothing was changed."
+        fi
+        say "Tab root will be created in the free space ($(gib "$FREE_SIZE_B") GiB)"
+    fi
+fi
+
+# --- final summary + INSTALL confirmation ------------------------------------
+say "================ INSTALL SUMMARY ================"
+say "Disk:    $DISK (${DISK_MODEL:-unknown model}, $(gib "$DISK_B") GiB)"
+say "Mode:    $MODE"
+say "Edition: Tab $EDITION"
+if [ "$MODE" = "replace" ]; then
+    say "Layout:  the WHOLE disk will be erased."
+    say "         GPT: 512MB EFI System Partition + Tab root (rest of disk)"
+    [ "$EDITION" = "private" ] && say "         Private: root is LUKS2-encrypted, with a 1GB unencrypted /boot partition"
+else
+    say "Layout:  Windows and all existing partitions stay untouched."
+    [ -n "$ESPDEV" ] && say "         ESP $ESPDEV is reused for the Tab boot files"
+    if [ -n "$ROOTDEV" ]; then
+        say "         Tab root uses partition $ROOTDEV (it will be erased)"
+    else
+        say "         Tab root is created in the free space ($(gib "$FREE_SIZE_B") GiB)"
+    fi
+    [ "$EDITION" = "private" ] && say "         Private: root is LUKS2-encrypted, with a 1GB unencrypted /boot partition"
+    say "         The boot menu will offer Tab and Windows."
+fi
+[ "$DISK_B" -lt 21474836480 ] && say "Warning: disk is under 20GB; Tab will use most of it."
+say "================================================="
+if [ "$LAB" != "1" ]; then
+    read_line "Type INSTALL to start, anything else cancels: "
+    [ "$REPLY_LINE" = "INSTALL" ] || { say "Cancelled. Nothing was changed."; SUCCESS=1; exit 0; }
+fi
+
+# --- Private passphrase -------------------------------------------------------
+KEYDIR=$(mktemp -d /run/tab-install.XXXXXX) || die "could not create a key directory"
+chmod 700 "$KEYDIR"
+if [ "$EDITION" = "private" ]; then
+    command -v cryptsetup >/dev/null 2>&1 || die "cryptsetup is missing (this USB image is incomplete)"
+    if [ "$LAB" = "1" ]; then
+        _pass=$(cat "$A_PASSFILE")
+        [ -n "$_pass" ] || refuse "lab passphrase file is empty"
+        printf '%s' "$_pass" > "$KEYDIR/pass.key"
+        _pass=""
+    else
+        say "Choose the Tab Private passphrase for this PC. You will type it at every boot."
+        _try=0
+        while [ "$_try" -lt 3 ]; do
+            STTY_SAVED=$(stty -g 2>/dev/null || echo "")
+            printf 'New passphrase: '
+            stty -echo 2>/dev/null
+            IFS= read -r _p1 || _p1=""
+            stty echo 2>/dev/null; printf '\n'
+            printf 'Type it again: '
+            stty -echo 2>/dev/null
+            IFS= read -r _p2 || _p2=""
+            stty echo 2>/dev/null; printf '\n'
+            STTY_SAVED=""
+            if [ -n "$_p1" ] && [ "$_p1" = "$_p2" ]; then break; fi
+            say "Passphrases were empty or did not match. Try again."
+            _p1=""; _p2=""; _try=$((_try + 1))
+        done
+        [ -n "${_p1:-}" ] && [ "$_p1" = "${_p2:-}" ] || die "no matching passphrase was entered. Nothing was changed."
+        printf '%s' "$_p1" > "$KEYDIR/pass.key"
+        _p1=""; _p2=""
+    fi
+    chmod 600 "$KEYDIR/pass.key"
+    # Recovery passphrase: 20 hex chars in 5 groups (80 bits).
+    _rec=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-20 | tr 'a-f' 'A-F' | sed 's/..../&-/g; s/-$//')
+    printf '%s' "$_rec" > "$KEYDIR/rec.key"
+    chmod 600 "$KEYDIR/rec.key"
+fi
+
+# --- partitioning --------------------------------------------------------------
+say "Step 1/6: partitioning $DISK"
+if [ "$MODE" = "replace" ]; then
+    parted -s "$DISK" mklabel gpt || die "could not write a GPT partition table to $DISK"
+    parted -s "$DISK" unit MiB mkpart bios_grub 1 2 || die "could not create the BIOS boot partition"
+    parted -s "$DISK" set 1 bios_grub on || die "could not flag the BIOS boot partition"
+    parted -s "$DISK" unit MiB mkpart ESP fat32 2 514 || die "could not create the EFI System Partition"
+    parted -s "$DISK" set 2 esp on || die "could not flag the EFI System Partition"
+    ESPDEV=$(part_dev "$DISK" 2)
+    if [ "$EDITION" = "private" ]; then
+        parted -s "$DISK" unit MiB mkpart primary ext4 514 1538 || die "could not create the /boot partition"
+        parted -s "$DISK" unit MiB mkpart primary ext4 1538 100% || die "could not create the root partition"
+        BOOTDEV=$(part_dev "$DISK" 3)
+        ROOTDEV=$(part_dev "$DISK" 4)
+    else
+        parted -s "$DISK" unit MiB mkpart primary ext4 514 100% || die "could not create the root partition"
+        ROOTDEV=$(part_dev "$DISK" 3)
+    fi
+    partprobe "$DISK" 2>/dev/null; udevadm settle 2>/dev/null; sleep 2
+    mkfs.vfat -F 32 -n TABESP "$ESPDEV" >/dev/null || die "could not format the EFI System Partition $ESPDEV"
+else
+    # Alongside: create partition(s) in the free extent, or use the
+    # chosen partition. Existing partitions are never modified.
+    if [ -n "$ROOTDEV" ]; then
+        if [ "$EDITION" = "private" ]; then
+            _before=$(lsblk -ln -o NAME "$DISK")
+            _s=$(( (FREE_START_B + 1048575) / 1048576 ))
+            _e=$(( _s + 1024 ))
+            parted -s "$DISK" unit MiB mkpart primary ext4 "$_s" "$_e" || die "could not create the /boot partition in the free space"
+            partprobe "$DISK" 2>/dev/null; udevadm settle 2>/dev/null; sleep 2
+            _after=$(lsblk -ln -o NAME "$DISK")
+            printf '%s\n' "$_before" > "$KEYDIR/parts-before.txt"
+            BOOTDEV="/dev/$(printf '%s\n' "$_after" | grep -vxF -f "$KEYDIR/parts-before.txt" | head -1)"
+            [ -b "$BOOTDEV" ] || die "the new /boot partition did not appear"
+        fi
+    else
+        _before=$(lsblk -ln -o NAME "$DISK")
+        _s=$(( (FREE_START_B + 1048575) / 1048576 ))
+        _e=$(( FREE_END_B / 1048576 ))
+        if [ "$EDITION" = "private" ]; then
+            parted -s "$DISK" unit MiB mkpart primary ext4 "$_s" $((_s + 1024)) || die "could not create the /boot partition"
+            parted -s "$DISK" unit MiB mkpart primary ext4 $((_s + 1024)) "$_e" || die "could not create the root partition"
+        else
+            parted -s "$DISK" unit MiB mkpart primary ext4 "$_s" "$_e" || die "could not create the root partition"
+        fi
+        partprobe "$DISK" 2>/dev/null; udevadm settle 2>/dev/null; sleep 2
+        _after=$(lsblk -ln -o NAME "$DISK")
+        printf '%s\n' "$_before" > "$KEYDIR/parts-before.txt"
+        _new=$(printf '%s\n' "$_after" | grep -vxF -f "$KEYDIR/parts-before.txt")
+        if [ "$EDITION" = "private" ]; then
+            BOOTDEV="/dev/$(printf '%s\n' "$_new" | sed -n '1p')"
+            ROOTDEV="/dev/$(printf '%s\n' "$_new" | sed -n '2p')"
+        else
+            ROOTDEV="/dev/$(printf '%s\n' "$_new" | sed -n '1p')"
+        fi
+        [ -b "$ROOTDEV" ] || die "the new root partition did not appear"
+        [ "$EDITION" = "private" ] && { [ -b "$BOOTDEV" ] || die "the new /boot partition did not appear"; }
+    fi
+fi
+say "partitions: ESP=${ESPDEV:-none} boot=${BOOTDEV:-inside-root} root=$ROOTDEV"
+
+# --- filesystems ---------------------------------------------------------------
+say "Step 2/6: creating filesystems"
+ROOTFSDEV=""
+if [ "$EDITION" = "private" ]; then
+    wipefs -a "$ROOTDEV" >/dev/null 2>&1
+    cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 \
+        --hash sha512 --pbkdf argon2id --iter-time 2000 --batch-mode \
+        --key-file "$KEYDIR/pass.key" "$ROOTDEV" || die "LUKS format of $ROOTDEV failed"
+    cryptsetup luksAddKey --key-file "$KEYDIR/pass.key" "$ROOTDEV" "$KEYDIR/rec.key" \
+        || die "could not add the recovery key slot"
+    cryptsetup open --test-passphrase --key-file "$KEYDIR/pass.key" "$ROOTDEV" tabrootcheck \
+        || die "main passphrase verification failed"
+    cryptsetup open --test-passphrase --key-file "$KEYDIR/rec.key" "$ROOTDEV" tabrootcheck \
+        || die "recovery passphrase verification failed"
+    say "both passphrases verified (main + recovery key slots)"
+    cryptsetup open --key-file "$KEYDIR/pass.key" "$ROOTDEV" tabroot || die "could not open the new LUKS volume"
+    LUKS_OPEN=1
+    ROOTFSDEV=/dev/mapper/tabroot
+    mkfs.ext4 -q -L tabroot "$ROOTFSDEV" || die "could not format the encrypted root"
+    mkfs.ext4 -q -L tabboot "$BOOTDEV" || die "could not format the /boot partition $BOOTDEV"
+else
+    wipefs -a "$ROOTDEV" >/dev/null 2>&1
+    mkfs.ext4 -q -L tabroot "$ROOTDEV" || die "could not format the root partition $ROOTDEV"
+    ROOTFSDEV="$ROOTDEV"
+fi
+
+# --- copy the system -------------------------------------------------------------
+say "Step 3/6: copying Tab to $ROOTDEV (this takes a few minutes)"
+mkdir -p "$ROOTMNT"
+mount "$ROOTFSDEV" "$ROOTMNT" || die "could not mount the new root"
+MOUNTED_ROOT=1
+mkdir -p "$ROOTMNT/boot"
+if [ -n "$BOOTDEV" ]; then
+    mount "$BOOTDEV" "$ROOTMNT/boot" || die "could not mount the /boot partition"
+    MOUNTED_BOOT=1
+fi
+if [ -n "$ESPDEV" ]; then
+    mkdir -p "$ROOTMNT/boot/efi"
+    mount -t vfat "$ESPDEV" "$ROOTMNT/boot/efi" || die "could not mount the EFI System Partition $ESPDEV"
+    MOUNTED_ESP=1
+fi
+_t0=$(date +%s)
+if command -v unsquashfs >/dev/null 2>&1; then
+    say "unpacking $SQ ..."
+    unsquashfs -f -d "$ROOTMNT" "$SQ" >/dev/null 2>&1 || die "unpacking the Tab system failed (disk full?)"
+else
+    _src=""
+    for _c in /run/live/rootfs/filesystem /lib/live/mount/rootfs/filesystem; do
+        [ -d "$_c" ] && _src="$_c" && break
+    done
+    [ -n "$_src" ] || die "unsquashfs is missing and no live rootfs was found to copy from"
+    say "copying from $_src with rsync ..."
+    rsync -aHAX --numeric-ids "$_src"/ "$ROOTMNT"/ || die "copying the Tab system failed (disk full?)"
+fi
+say "system copied in $(( $(date +%s) - _t0 ))s"
+df -h "$ROOTMNT" | tail -1
+
+# Kernel + initrd from the live medium (versioned names).
+cp "$KFILE" "$ROOTMNT/boot/vmlinuz-$KVER" || die "could not copy the kernel"
+cp "$IFILE" "$ROOTMNT/boot/initrd.img-$KVER" || die "could not copy the initrd"
+for _f in "System.map-$KVER" "config-$KVER"; do
+    [ -f "$MED/live/$_f" ] && cp "$MED/live/$_f" "$ROOTMNT/boot/$_f"
+done
+say "kernel $KVER installed to /boot"
+
+# --- installed-system configuration ----------------------------------------------
+say "Step 4/6: configuring the installed system"
+ROOTUUID=$(uuid_of "$ROOTFSDEV")
+BOOTUUID=""
+[ -n "$BOOTDEV" ] && BOOTUUID=$(uuid_of "$BOOTDEV")
+ESPUUID=""
+[ -n "$ESPDEV" ] && ESPUUID=$(uuid_of "$ESPDEV")
+LUKSUUID=""
+[ "$EDITION" = "private" ] && LUKSUUID=$(cryptsetup luksUUID "$ROOTDEV" 2>/dev/null)
+[ -n "$ROOTUUID" ] || die "could not read the new root filesystem UUID"
+[ "$EDITION" = "private" ] && { [ -n "$LUKSUUID" ] || die "could not read the LUKS UUID"; }
+
+{
+    if [ "$EDITION" = "private" ]; then
+        printf '/dev/mapper/tabroot / ext4 defaults 0 1\n'
+        printf 'UUID=%s /boot ext4 defaults 0 2\n' "$BOOTUUID"
+    else
+        printf 'UUID=%s / ext4 defaults 0 1\n' "$ROOTUUID"
+    fi
+    [ -n "$ESPDEV" ] && printf 'UUID=%s /boot/efi vfat umask=0077 0 2\n' "$ESPUUID"
+} > "$ROOTMNT/etc/fstab"
+
+if [ "$EDITION" = "private" ]; then
+    printf 'tabroot UUID=%s none luks\n' "$LUKSUUID" > "$ROOTMNT/etc/crypttab"
+    mkdir -p "$ROOTMNT/etc/initramfs-tools/conf.d"
+    printf 'CRYPTSETUP=y\n' > "$ROOTMNT/etc/initramfs-tools/conf.d/tab-crypt.conf"
+else
+    : > "$ROOTMNT/etc/crypttab"
+fi
+
+printf 'tab-universal\n' > "$ROOTMNT/etc/hostname"
+grep -q 'tab-universal' "$ROOTMNT/etc/hosts" 2>/dev/null || printf '127.0.1.1 tab-universal\n' >> "$ROOTMNT/etc/hosts"
+printf '%s\n' "$EDITION" > "$ROOTMNT/usr/share/s26/edition"
+[ -f "$ROOTMNT/etc/default/s26" ] && sed -i "s/^S26_EDITION=.*/S26_EDITION=$EDITION/; s/^TAB_EDITION=.*/TAB_EDITION=$EDITION/" "$ROOTMNT/etc/default/s26"
+
+# Fresh first boot on the installed system: clear live firstboot markers
+# so provisioning runs once on the installed disk. /etc/s26-lab-mode is
+# kept on lab images so the lab contract survives the install.
+rm -f "$ROOTMNT/var/lib/s26/firstboot-done" "$ROOTMNT"/var/lib/s26/edition-note-*-shown
+rm -f "$ROOTMNT/var/lib/waydroid/data/misc/adb/adb_keys"
+: > "$ROOTMNT/etc/machine-id" 2>/dev/null
+[ -f "$ROOTMNT/var/lib/dbus/machine-id" ] && [ ! -L "$ROOTMNT/var/lib/dbus/machine-id" ] && : > "$ROOTMNT/var/lib/dbus/machine-id"
+rm -f "$ROOTMNT"/etc/ssh/ssh_host_*
+{
+    printf 'mode=%s\nedition=%s\ndisk=%s\nkernel=%s\ninstalled=%s\n' \
+        "$MODE" "$EDITION" "$DISKNAME" "$KVER" "$(date -Is 2>/dev/null || date)"
+} > "$ROOTMNT/etc/tab-install.conf"
+
+# Regenerate the initramfs inside the target (embeds crypttab +
+# cryptsetup for Private; refreshes modules for Open). The copied live
+# initrd already contains cryptsetup, so it is a safe fallback.
+mount --bind /dev "$ROOTMNT/dev" || die "could not bind /dev for the target configuration"
+mount -t proc proc "$ROOTMNT/proc" || die "could not mount /proc for the target configuration"
+mount -t sysfs sys "$ROOTMNT/sys" || die "could not mount /sys for the target configuration"
+mount --bind /run "$ROOTMNT/run" || die "could not bind /run for the target configuration"
+mount --bind /dev/pts "$ROOTMNT/dev/pts" 2>/dev/null
+MOUNTED_BINDS=1
+if chroot "$ROOTMNT" update-initramfs -u -k "$KVER" >/dev/null 2>&1; then
+    say "initramfs regenerated for $KVER"
+else
+    say "WARNING: initramfs regeneration reported problems; checking the copied initrd"
+fi
+[ -s "$ROOTMNT/boot/initrd.img-$KVER" ] || die "no initrd present for $KVER after configuration"
+if [ "$EDITION" = "private" ]; then
+    if chroot "$ROOTMNT" lsinitramfs "/boot/initrd.img-$KVER" 2>/dev/null | grep -q cryptsetup; then
+        say "initramfs contains cryptsetup (Private unlock ready)"
+    else
+        die "the initramfs has no cryptsetup; a Private install would not unlock. Install stopped."
+    fi
+fi
+chroot "$ROOTMNT" ssh-keygen -A >/dev/null 2>&1 || true
+chroot "$ROOTMNT" systemctl enable greetd.service s26-firstboot.service s26-probe.service >/dev/null 2>&1 || true
+umount "$ROOTMNT/dev/pts" 2>/dev/null
+umount "$ROOTMNT/run" 2>/dev/null
+umount "$ROOTMNT/sys" 2>/dev/null
+umount "$ROOTMNT/proc" 2>/dev/null
+umount "$ROOTMNT/dev" 2>/dev/null
+MOUNTED_BINDS=0
+
+# --- boot loader ------------------------------------------------------------------
+say "Step 5/6: installing the boot loader"
+if [ -n "$ESPDEV" ]; then
+    grub-install --target=x86_64-efi --efi-directory="$ROOTMNT/boot/efi" \
+        --boot-directory="$ROOTMNT/boot" --removable --recheck >/dev/null 2>&1 \
+        || die "UEFI boot loader installation failed"
+    say "UEFI boot loader installed (removable fallback path)"
+    if [ -d /sys/firmware/efi ]; then
+        _espn=$(part_num "$ESPDEV")
+        if efibootmgr --create --disk "$DISK" --part "$_espn" --label "Tab" \
+            --loader '\EFI\BOOT\BOOTX64.EFI' >/dev/null 2>&1; then
+            say "firmware boot entry 'Tab' created"
+        else
+            say "note: no firmware boot entry created (the fallback boot path will be used)"
+        fi
+    fi
+fi
+# BIOS boot: always for replace (GPT bios_grub partition), primary for
+# MBR alongside disks.
+if [ "$MODE" = "replace" ] || [ -z "$ESPDEV" ]; then
+    if [ -d /usr/lib/grub/i386-pc ]; then
+        if grub-install --target=i386-pc --boot-directory="$ROOTMNT/boot" --recheck "$DISK" >/dev/null 2>&1; then
+            say "BIOS (i386-pc) boot loader installed"
+        else
+            say "WARNING: BIOS boot loader installation failed; UEFI boot is unaffected"
+        fi
+    else
+        say "note: grub-pc-bin not present; BIOS boot loader skipped"
+    fi
+fi
+
+# Boot menu.
+if [ "$EDITION" = "private" ]; then
+    ROOTSPEC="root=/dev/mapper/tabroot cryptdevice=UUID=$LUKSUUID:tabroot rootfstype=ext4"
+    KPATH="/vmlinuz-$KVER"; IPATH="/initrd.img-$KVER"
+    BOOTFSUUID="$BOOTUUID"
+else
+    ROOTSPEC="root=UUID=$ROOTUUID rootfstype=ext4"
+    KPATH="/boot/vmlinuz-$KVER"; IPATH="/boot/initrd.img-$KVER"
+    BOOTFSUUID="$ROOTUUID"
+fi
+LABCONS=""
+[ "$LABIMG" = "1" ] && LABCONS=" console=ttyS0,115200"
+BASEPARAMS="username=s26 hostname=tab-universal psi=1"
+mkdir -p "$ROOTMNT/boot/grub"
+{
+    printf '# Tab installed boot menu (written by tab-install: %s, Tab %s)\n' "$MODE" "$EDITION"
+    printf 'set timeout=5\nset default=0\n'
+    printf 'insmod part_gpt\ninsmod part_msdos\ninsmod fat\ninsmod ext2\ninsmod search\ninsmod search_fs_uuid\ninsmod normal\n'
+    printf 'search --no-floppy --fs-uuid --set=root %s\n\n' "$BOOTFSUUID"
+    printf 'menuentry "Tab" {\n'
+    printf '    search --no-floppy --fs-uuid --set=root %s\n' "$BOOTFSUUID"
+    printf '    linux %s %s %s quiet loglevel=3 console=tty0%s s26.session=kiosk tab.version=%s\n' "$KPATH" "$ROOTSPEC" "$BASEPARAMS" "$LABCONS" "$EDITION"
+    printf '    initrd %s\n}\n\n' "$IPATH"
+    printf 'menuentry "Tab (safe graphics)" {\n'
+    printf '    search --no-floppy --fs-uuid --set=root %s\n' "$BOOTFSUUID"
+    printf '    linux %s %s %s nomodeset console=tty0%s s26.session=kiosk s26.graphics=safe tab.version=%s\n' "$KPATH" "$ROOTSPEC" "$BASEPARAMS" "$LABCONS" "$EDITION"
+    printf '    initrd %s\n}\n\n' "$IPATH"
+    printf 'menuentry "Tab Fallback desktop" {\n'
+    printf '    search --no-floppy --fs-uuid --set=root %s\n' "$BOOTFSUUID"
+    printf '    linux %s %s %s console=tty0%s s26.session=desktop tab.version=%s\n' "$KPATH" "$ROOTSPEC" "$BASEPARAMS" "$LABCONS" "$EDITION"
+    printf '    initrd %s\n}\n' "$IPATH"
+    if [ "$MODE" = "alongside" ] && [ -n "$ESPDEV" ]; then
+        printf '\nmenuentry "Windows" {\n'
+        printf '    insmod part_gpt\n    insmod fat\n    insmod chain\n'
+        printf '    search --no-floppy --fs-uuid --set=root %s\n' "$ESPUUID"
+        printf '    chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}\n'
+    elif [ "$MODE" = "alongside" ] && [ -n "$NTFSDEV" ]; then
+        printf '\nmenuentry "Windows" {\n'
+        printf '    insmod part_msdos\n    insmod ntfs\n    insmod chain\n'
+        printf '    search --no-floppy --fs-uuid --set=root %s\n' "$(uuid_of "$NTFSDEV")"
+        printf '    chainloader +1\n}\n'
+    fi
+} > "$ROOTMNT/boot/grub/grub.cfg"
+say "boot menu written (Tab, Tab safe graphics, Tab Fallback desktop$([ "$MODE" = alongside ] && echo ', Windows'))"
+
+# --- recovery passphrase handover (Private) ---------------------------------------
+if [ "$EDITION" = "private" ]; then
+    if [ "$LAB" = "1" ]; then
+        cp "$KEYDIR/rec.key" "$A_PASSFILE.recovery" && chmod 600 "$A_PASSFILE.recovery"
+        say "recovery passphrase written to the lab recovery file (lab only)"
+    else
+        say "================ RECOVERY PASSPHRASE ================"
+        say "Write this down NOW and keep it somewhere safe, away from this PC."
+        say "It is shown only once. If you forget your passphrase, this is the"
+        say "only way back into Tab Private. Losing both means the data is gone."
+        printf '\n    %s\n\n' "$_rec"
+        say "====================================================="
+        _try=0
+        while [ "$_try" -lt 3 ]; do
+            read_line "Type WRITTEN once you have written it down: "
+            [ "$REPLY_LINE" = "WRITTEN" ] && break
+            say "Please write the recovery passphrase down, then type WRITTEN."
+            _try=$((_try + 1))
+        done
+        [ "$REPLY_LINE" = "WRITTEN" ] || say "WARNING: recovery passphrase was not confirmed as written down."
+    fi
+    _rec=""
+fi
+
+# --- finish -----------------------------------------------------------------------
+say "Step 6/6: finishing"
+sync
+[ "$MOUNTED_ESP" = "1" ] && umount "$ROOTMNT/boot/efi" && MOUNTED_ESP=0
+[ "$MOUNTED_BOOT" = "1" ] && umount "$ROOTMNT/boot" && MOUNTED_BOOT=0
+umount "$ROOTMNT" && MOUNTED_ROOT=0
+if [ "$LUKS_OPEN" = "1" ]; then cryptsetup close tabroot && LUKS_OPEN=0; fi
+SUCCESS=1
+say "Tab $EDITION is installed on $DISK ($MODE)."
+say "Shut down, remove the Tab USB stick, and switch the PC on."
+if [ "$MODE" = "alongside" ]; then
+    say "The boot menu offers Tab and Windows. Windows was not changed."
+fi
+if [ "$EDITION" = "private" ]; then
+    say "Tab Private will ask for your passphrase at boot."
+fi
+say "First boot takes a few minutes while Tab sets itself up on this PC."
+exit 0
