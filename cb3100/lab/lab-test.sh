@@ -844,14 +844,18 @@ set +e
 echo "== waydroid status =="; waydroid status 2>&1
 echo "== sudo check =="; id; sudo -n id 2>&1
 echo "== boot_completed =="; waydroid shell -- getprop sys.boot_completed 2>&1
+echo "== BOOTCLASSPATH (derive_classpath output /data/system/environ/classpath) =="
+waydroid shell -- cat /data/system/environ/classpath 2>&1
+echo "== BOOTCLASSPATH (zygote environ) =="
+waydroid shell -- sh -c 'for p in $(pidof zygote64 zygote 2>/dev/null); do echo "zygote pid $p"; tr "\0" "\n" < /proc/$p/environ | grep -E "BOOTCLASSPATH|DEX2OAT"; done' 2>&1
 echo "== BOOTCLASSPATH (getprop dalvik.vm.bootclasspath) =="; waydroid shell -- getprop dalvik.vm.bootclasspath 2>&1
-echo "== BOOTCLASSPATH (container /proc/1/environ) =="
-waydroid shell -- sh -c 'tr "\0" "\n" < /proc/1/environ' 2>&1 | grep -E 'BOOTCLASSPATH|DEX2OAT'
 echo "== BOOTCLASSPATH (host /proc of container init) =="
 cipid=$(lxc-info -n waydroid -pH 2>/dev/null); echo "container init pid: ${cipid:-unknown}"
 [ -n "$cipid" ] && tr '\0' '\n' < /proc/$cipid/environ 2>/dev/null | grep -E 'BOOTCLASSPATH|DEX2OAT'
-echo "== init.environ.rc (container) =="
-waydroid shell -- sh -c 'grep -E "BOOTCLASSPATH|DEX2OATBOOTCLASSPATH" /init.environ.rc /system/etc/init/hw/init.environ.rc 2>/dev/null' 2>&1
+echo "== bootclasspath.pb (container + host overlay) =="
+waydroid shell -- sh -c 'strings /system/etc/classpaths/bootclasspath.pb 2>/dev/null || cat /system/etc/classpaths/bootclasspath.pb' 2>&1 | grep -aE 'sem-stub|framework' | head -30
+ls -l /var/lib/waydroid/overlay/system/etc/classpaths/bootclasspath.pb 2>&1
+strings /var/lib/waydroid/overlay/system/etc/classpaths/bootclasspath.pb 2>/dev/null | grep -E 'sem-stub|framework' | head -30
 echo "== init.environ.rc (host overlay) =="
 grep -E 'BOOTCLASSPATH|DEX2OATBOOTCLASSPATH' /var/lib/waydroid/overlay/init.environ.rc /var/lib/waydroid/overlay/system/etc/init/hw/init.environ.rc 2>&1
 echo "== sem-stub.jar (container + host overlay) =="
@@ -905,11 +909,12 @@ GUESTEOF
       echo "$p=$(adb_shell getprop $p | tr -d '\r')"
     done
     echo "== SurfaceFlinger GLES =="; adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL|renderer" | head -5
-    echo "== BOOTCLASSPATH (adb /proc/1/environ) =="; adb_shell "tr '\0' '\n' < /proc/1/environ" 2>/dev/null | grep -E 'BOOTCLASSPATH|DEX2OAT'
+    echo "== BOOTCLASSPATH (derive_classpath /data/system/environ/classpath) =="; adb_shell cat /data/system/environ/classpath 2>&1
+    echo "== BOOTCLASSPATH (zygote environ) =="; adb_shell "for p in \$(pidof zygote64 zygote); do tr '\0' '\n' < /proc/\$p/environ | grep -E 'BOOTCLASSPATH|DEX2OAT'; done" 2>/dev/null
     echo "== sem-stub.jar =="; adb_shell ls -l /system/framework/sem-stub.jar 2>&1
     echo "== crash logcat (adb) =="; adb -s "$ADB_TARGET" logcat -b crash -d 2>/dev/null | tail -80
   } > "$LOGS/android-$prof.txt" 2>&1 || true
-  if adb_shell "tr '\0' '\n' < /proc/1/environ" 2>/dev/null | grep -q 'BOOTCLASSPATH.*sem-stub'; then
+  if adb_shell cat /data/system/environ/classpath 2>/dev/null | grep -q 'BOOTCLASSPATH.*sem-stub'; then
     jsetp "$prof" bootclasspath_semstub "1"
   else
     jsetp "$prof" bootclasspath_semstub "0 (see logs/android-$prof.txt BOOTCLASSPATH section)"
