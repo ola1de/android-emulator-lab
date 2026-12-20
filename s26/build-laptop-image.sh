@@ -519,12 +519,12 @@ putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 # Camera feature data for Samsung Camera FeatureLoader (/system/cameradata)
 if [ -d assets/cameradata ]; then
   mkdirS "/system/cameradata"
-  (cd assets/cameradata && find . -type d | awk '{print length, $0}' | sort -n | cut -d' ' -f2- | while IFS= read -r d; do
-    [ "$d" = "." ] || mkdirS "/system/cameradata/${d#./}"
-  done)
-  (cd assets/cameradata && find . -type f | while IFS= read -r f; do
-    putS "assets/cameradata/${f#./}" "/system/cameradata/${f#./}"
-  done)
+  find assets/cameradata -type d | awk '{print length, $0}' | sort -n | cut -d' ' -f2- | while IFS= read -r d; do
+    [ "$d" = "assets/cameradata" ] || mkdirS "/system/cameradata/${d#assets/cameradata/}"
+  done
+  find assets/cameradata -type f | while IFS= read -r f; do
+    putS "$f" "/system/cameradata/${f#assets/cameradata/}"
+  done
 fi
 # CSC feature files for SemCscFeature consumers (Camera etc.)
 if [ -d assets/csc-files ]; then
