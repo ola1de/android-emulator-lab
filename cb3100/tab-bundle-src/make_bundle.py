@@ -71,6 +71,14 @@ def main():
         if d.is_dir():
             for j in d.glob("*.jar"):
                 shutil.copy2(j, out / "framework" / j.name); jars.add(j.name)
+    # Samsung bootclasspath stub is mandatory: without sem-stub.jar on the
+    # BOOTCLASSPATH, Samsung apps die on SemSystemProperties/SemCscFeature
+    # resolution (lab run 50618323632). The bundle workflow builds it from
+    # sem-stub/ (javac + d8) into the src dir before this script runs.
+    if "sem-stub.jar" not in jars:
+        print("MISSING framework/sem-stub.jar: bundle workflow must build "
+              "tab-bundle-src/sem-stub.jar from sem-stub/ first", file=sys.stderr)
+        return 1
     # permissions: Tab XMLs, library XMLs only when their jar ships
     kept = dropped = 0
     pdir = tab / "permissions"
