@@ -42,10 +42,12 @@ if ! systemctl is-active --quiet waydroid-container.service; then
         systemctl start waydroid-container.service 2>/dev/null || true
 fi
 
+# First Android boot (dexopt) can take many minutes on slow PCs; keep
+# retrying for up to ~30 minutes before giving up to the fallback.
 attempt=0
-while [ "$attempt" -lt 3 ]; do
+while [ "$attempt" -lt 90 ]; do
     attempt=$((attempt + 1))
-    echo "waydroid session start (attempt $attempt)"
+    echo "waydroid session start (attempt $attempt) $(date -Is)"
     if waydroid session start; then
         # Fullscreen takeover: show-full-ui presents the Android UI as the
         # single cage client.
@@ -56,10 +58,10 @@ while [ "$attempt" -lt 3 ]; do
         echo "show-full-ui exited nonzero"
     fi
     waydroid session stop 2>/dev/null || true
-    sleep 3
+    sleep 10
 done
 
-echo "Waydroid failed 3 times — falling back to labwc desktop"
+echo "Waydroid failed after $attempt attempts — falling back to labwc desktop"
 # cage is our parent compositor; replace this session with the fallback by
 # asking greetd to restart into desktop mode via a flag file honoured by
 # s26-kiosk on next start, then exit cage.
