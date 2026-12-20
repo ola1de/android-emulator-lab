@@ -813,6 +813,23 @@ for cid in (2,3):
     except Exception as e:
         print(f"guest vsock cid={cid} port 5555: FAIL {e}")
 PYEOF
+echo "== adb preauth: guest-side adb test =="
+if command -v adb >/dev/null 2>&1; then
+  mkdir -p /root/.android
+  [ -f /root/.android/adbkey ] || adb keygen /root/.android/adbkey >/dev/null 2>&1 || true
+  if [ -f /root/.android/adbkey.pub ]; then
+    GPUB=$(base64 -w0 < /root/.android/adbkey.pub)
+    waydroid shell -- sh -c "echo $GPUB | base64 -d >> /data/misc/adb/adb_keys; chown system:shell /data/misc/adb/adb_keys; chmod 640 /data/misc/adb/adb_keys; wc -l /data/misc/adb/adb_keys" 2>&1
+  fi
+  adb kill-server >/dev/null 2>&1 || true
+  timeout 15 adb connect "${wip:-192.168.240.112}:5555" 2>&1
+  timeout 15 adb connect "vsock:2:5555" 2>&1
+  adb devices 2>&1
+  timeout 15 adb -s "${wip:-192.168.240.112}:5555" shell id 2>&1
+  timeout 15 adb -s "vsock:2:5555" shell id 2>&1
+else
+  echo "guest adb binary absent"
+fi
 waydroid shell -- logcat -b main -d 2>&1 | grep -iE 'adbd|adb' | tail -20
 echo "preauth DONE"; exit 0
 GUESTEOF
@@ -854,8 +871,9 @@ wait_android() { # $1 profile
       fi
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
-        sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" 2>/dev/null || true
-        sleep 2; adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+        sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
+        sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no listener on runner 5556 after tunnel create (try $i)" >>"$MAIN_LOG"
+        adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
         adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
         if [ $((i % 3)) -eq 0 ] || [ "$i" -le 3 ]; then
           {
@@ -869,9 +887,9 @@ wait_android() { # $1 profile
         if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ]; then
           # adbd may listen IPv6-only (ss shows *:5555, not 0.0.0.0:5555);
           # retry the tunnel over the container IPv6 address.
-          local wip6; wip6=$(ssh_guest 'waydroid shell -- sh -c "ip -6 addr show eth0 scope global 2>/dev/null | grep inet6 | head -1" 2>/dev/null' | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+          local wip6; wip6=$(ssh_guest 'waydroid shell -- ip -6 addr show eth0 scope global 2>/dev/null' | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
           if [ -z "${wip6:-}" ]; then
-            wip6=$(ssh_guest 'waydroid shell -- sh -c "ip -6 addr show eth0 scope link 2>/dev/null | grep inet6 | head -1" 2>/dev/null' | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+            wip6=$(ssh_guest 'waydroid shell -- ip -6 addr show eth0 scope link 2>/dev/null' | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
             [ -n "${wip6:-}" ] && wip6="$wip6%waydroid0"
           fi
           if [ -n "${wip6:-}" ]; then
