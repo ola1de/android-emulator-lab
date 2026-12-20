@@ -81,6 +81,61 @@ def strip_shared_user(data):
         off += csize
     return data, False
 
+def _attr_str_value(data, strs, aoff, attrsize, i):
+    ns, name, raw, tsize, res0, dtype, val = struct.unpack_from('<IIiHBBI', data, aoff + i * attrsize)
+    if raw != -1:
+        return strs[raw]
+    if dtype == 0x03:
+        return strs[val]
+    return None
+
+def strip_service_permission(data, suffix):
+    # Remove android:permission from components whose android:name ends
+    # with suffix (e.g. MDEService: Settings binds it and the signature
+    # permission denies the testkey-signed Settings — run52).
+    changed = False
+    while True:
+        strs = axml_strings(data)
+        if 'permission' not in strs or 'name' not in strs:
+            return data, changed
+        perm_idx = strs.index('permission')
+        name_idx = strs.index('name')
+        off = 8
+        cut_done = False
+        while off + 8 <= len(data):
+            ctype, hsize, csize = struct.unpack_from('<HHI', data, off)
+            if csize <= 0:
+                break
+            if ctype == 0x0102:
+                attrstart, attrsize, attrcount = struct.unpack_from('<HHH', data, off + 24)
+                aoff = off + 16 + attrstart
+                comp_name = None
+                perm_i = -1
+                for i in range(attrcount):
+                    aname = struct.unpack_from('<I', data, aoff + i * attrsize + 4)[0]
+                    if aname == name_idx:
+                        comp_name = _attr_str_value(data, strs, aoff, attrsize, i)
+                    if aname == perm_idx:
+                        perm_i = i
+                if comp_name and comp_name.endswith(suffix) and perm_i >= 0:
+                    ididx, classidx, styleidx = struct.unpack_from('<HHH', data, off + 30)
+                    cut = aoff + perm_i * attrsize
+                    data = data[:cut] + data[cut + attrsize:]
+                    pos1 = perm_i + 1
+                    if ididx > pos1: ididx -= 1
+                    if classidx > pos1: classidx -= 1
+                    if styleidx > pos1: styleidx -= 1
+                    data = data[:off + 24] + struct.pack('<HHH', attrstart, attrsize, attrcount - 1) + struct.pack('<HHH', ididx, classidx, styleidx) + data[off + 36:]
+                    data = data[:off + 4] + struct.pack('<I', csize - attrsize) + data[off + 8:]
+                    total = struct.unpack_from('<I', data, 4)[0]
+                    data = data[:4] + struct.pack('<I', total - attrsize) + data[8:]
+                    changed = True
+                    cut_done = True
+                    break
+            off += csize
+        if not cut_done:
+            return data, changed
+
 def _enc_len8(n):
     return bytes([n]) if n < 128 else bytes([((n >> 8) & 0x7f) | 0x80, n & 0xff])
 
@@ -178,10 +233,16 @@ def main():
     add_perms = []
     if '--add-perms' in sys.argv:
         add_perms = sys.argv[sys.argv.index('--add-perms') + 1].split(',')
+    strip_svc = None
+    if '--strip-service-permission' in sys.argv:
+        strip_svc = sys.argv[sys.argv.index('--strip-service-permission') + 1]
     zin = zipfile.ZipFile(src)
     manifest = zin.read('AndroidManifest.xml')
     new_manifest, stripped = strip_shared_user(manifest)
     print('sharedUserId stripped:', stripped)
+    if strip_svc:
+        new_manifest, svc_changed = strip_service_permission(new_manifest, strip_svc)
+        print('service permission stripped:', svc_changed)
     if add_perms:
         new_manifest = add_permissions(new_manifest, add_perms)
     tmp_unsigned = dst + '.unsigned'
