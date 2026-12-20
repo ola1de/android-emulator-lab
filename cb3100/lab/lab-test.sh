@@ -51,6 +51,19 @@
 #            evidence — DeX is never faked.
 #   COEXISTENCE (once, in OA): internal NTFS hash unchanged, NTFS RO
 #            mount + write blocked, RTC UTC; FT firmware fallthrough sim.
+#   PC-INSTALL (tab-install; profile_matrix=install runs ONLY these,
+#            full runs them after migration):
+#            IR  replace/Open on blank 20G virtio disk: refusals (boot
+#                disk, wrong confirm, removable) -> install -> boot
+#                internal-only to Android home -> reboot, marker stays
+#            ID  alongside/Open on GPT ESP+NTFS+free-space disk: install
+#                -> GRUB menu shows Tab + Windows -> Tab home; stub
+#                bootmgfw.efi + NTFS hashes unchanged; Windows entry
+#                chainloads the stub (real Windows boot = user Dell)
+#            IP  replace/Private: install with lab passphrase file ->
+#                wrong pass x2 never unlocks, recovery passphrase
+#                unlocks -> main passphrase unlocks, marker stays;
+#                offline LUKS unreadable without passphrase
 # Lab evidence maps to the user's Dell checklist
 # (Dell3100-Open-ISO-Live-Test-Checklist.md, Tab naming) via
 # verdicts.checklist_map.
@@ -97,7 +110,8 @@ elapsed() { echo $(( $(now_s) - $1 )); }
 python3 - "$VERDICTS" <<'PYEOF'
 import json, sys
 json.dump({"run": {}, "editions": {"tab_open": {}, "tab_private": {}},
-           "migration": {}, "coexistence": {}, "profiles": {}, "apps": []},
+           "migration": {}, "coexistence": {}, "profiles": {}, "apps": [],
+           "install": {}},
           open(sys.argv[1], "w"), indent=2)
 PYEOF
 jset() { # section key value(string)
@@ -1453,6 +1467,576 @@ run_fallthrough() {
   stop_qemu FT
 }
 
+# ===========================================================================
+# PC-install profiles (tab-install). Each boots the live USB with a
+# virtio target disk, runs tab-install in lab mode over ssh, then boots
+# the target disk ALONE (no USB) and proves Tab home + marker survival.
+# ID's Windows entry chainloads a stub bootmgfw.efi (a GRUB stub PE):
+# that proves the menu entry executes the Windows boot-manager path,
+# NOT that real Windows boots — real Windows boot stays a user-Dell
+# proof. Lab install passphrase is harness-created and ephemeral.
+# ===========================================================================
+INSTALL_TOKEN="CB3100-INSTALL-MARKER-20DEC"
+LAB_INSTALL_PASS="lab-install-pass"
+IR_IMG="$OUT_DIR/install-ir.img"
+ID_IMG="$OUT_DIR/install-id.img"
+IP_IMG="$OUT_DIR/install-ip.img"
+INSTALL_RC=1; INSTALL_DUR=0
+
+start_qemu_install() { # $1 prof $2 image(""=internal-only) $3 persist_img $4 target_img
+  local prof="$1" image="$2" persist_img="$3" target_img="$4"
+  MON_SOCK="$OUT_DIR/mon-$prof.sock"; SER_SOCK="$OUT_DIR/ser-$prof.sock"
+  SERIAL_LOG="$LOGS/serial-$prof.log"; QEMU_LOG="$LOGS/qemu-$prof.log"
+  rm -f "$MON_SOCK" "$SER_SOCK"; : > "$SERIAL_LOG"
+  local -a args=(
+    -machine q35,accel=kvm -cpu host -m 4096 -smp 2
+    -display gtk,gl=on
+    -monitor "unix:$MON_SOCK,server,nowait"
+    -chardev "socket,id=ser0,path=$SER_SOCK,server=on,wait=off,logfile=$SERIAL_LOG,logappend=on"
+    -serial chardev:ser0
+    -smbios "type=1,manufacturer=Dell Inc.,product=Chromebook 3100,version=cb3100-lab"
+    -smbios "type=2,manufacturer=Dell Inc.,product=Chromebook 3100"
+    -netdev "user,id=net0,hostfwd=tcp::$SSH_PORT-:22,hostfwd=tcp::$ADB_PORT-:5555"
+    -device "virtio-net-pci,netdev=net0,mac=52:54:00:cb:31:0a"
+    -device virtio-rng-pci -no-reboot
+    -device "virtio-gpu-gl-pci,xres=1366,yres=768"
+  )
+  if [ -n "$OVMF_CODE" ] && [ -n "$OVMF_VARS_SRC" ]; then
+    cp "$OVMF_VARS_SRC" "$OUT_DIR/OVMF_VARS-$prof.fd"
+    args+=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$OUT_DIR/OVMF_VARS-$prof.fd")
+  fi
+  local tboot=0
+  if [ -n "$image" ]; then
+    tboot=1
+    args+=(-device qemu-xhci,id=xhci)
+    local imgfmt=raw; case "$image" in *.qcow2) imgfmt=qcow2 ;; esac
+    args+=(-drive "file=$image,format=$imgfmt,if=none,id=stick,readonly=on" -device "usb-storage,drive=stick,bootindex=0,removable=true")
+    if [ -n "$persist_img" ] && [ -f "$persist_img" ]; then
+      args+=(-drive "file=$persist_img,format=raw,if=none,id=persist" -device "usb-storage,drive=persist,removable=true")
+    fi
+  fi
+  args+=(-drive "file=$target_img,format=raw,if=none,id=target" -device "virtio-blk-pci,drive=target,bootindex=$tboot")
+  log "[$prof] QEMU install-profile image=${image:-none(internal-only)} persist=${persist_img:-none} target=$target_img target_bootindex=$tboot"
+  jsetp "$prof" edition "$CURRENT_EDITION"
+  jsetp "$prof" hw "ram=4096MB smp=2 cpu=host gpu=virtio-gpu-pci display=1366x768 dmi=Dell Inc./Chromebook 3100 target=$target_img"
+  jsetp "$prof" boot_device "$([ -n "$image" ] && echo usb-storage-stick+virtio-target || echo virtio-internal-only)"
+  T0=$(now_s); T_READY=0; T_ANDROID=0; ADBD_TCP_SET=""
+  qemu-system-x86_64 "${args[@]}" >"$QEMU_LOG" 2>&1 &
+  QEMU_PID=$!
+  sleep 5
+  if kill -0 "$QEMU_PID" 2>/dev/null; then log "[$prof] QEMU pid=$QEMU_PID"; return 0; fi
+  log "[$prof] QEMU failed:"; tail -n 30 "$QEMU_LOG" | tee -a "$MAIN_LOG"; return 1
+}
+
+stop_qemu_hard() { # for boots with no Linux to power off (Windows stub)
+  local prof="$1"
+  monitor_cmd "quit"; sleep 3
+  kill -9 "$QEMU_PID" 2>/dev/null || true
+  log "[$prof] QEMU stopped (hard quit)"
+  SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""
+  adb disconnect >/dev/null 2>&1 || true
+}
+
+grub_select_installed() { # $1 profile $2 entry-index (installed menu: 0 Tab, 1 safe, 2 desktop, 3 Windows)
+  local prof="$1" entry="$2"
+  sleep 2; qemu_screendump "$prof-00-grub"
+  sleep 3; qemu_screendump "$prof-00-grub"
+  local i
+  for ((i=0; i<entry; i++)); do sendkey down; done
+  sendkey ret
+  log "[$prof] installed GRUB entry $entry selected (0 Tab, 1 safe, 2 desktop, 3 Windows)"
+  jsetp "$prof" grub_entry_requested "$entry"
+  sleep 3; qemu_screendump "$prof-00b-after-grub"
+}
+
+ssh_run_timeout() { # secs cmd-string
+  local secs="$1"; shift
+  timeout "$secs" sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ServerAliveInterval=30 -o ConnectTimeout=8 -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" "$@"
+}
+
+run_tab_install() { # $1 logname $2 timeout-secs $3 installer-args-string; sets INSTALL_RC/INSTALL_DUR
+  local logname="$1" secs="$2" iargs="$3" t0
+  t0=$(now_s)
+  ssh_run_timeout "$secs" "sudo -n env TAB_INSTALL_LAB=1 /usr/local/bin/tab-install $iargs" > "$LOGS/$logname" 2>&1
+  INSTALL_RC=$?
+  INSTALL_DUR=$(( $(now_s) - t0 ))
+  log "tab-install ($logname) rc=$INSTALL_RC in ${INSTALL_DUR}s; tail:"
+  tail -n 15 "$LOGS/$logname" | tee -a "$MAIN_LOG"
+}
+
+guest_target_dev() { ssh_guest lsblk -dno NAME,TYPE,RM 2>/dev/null | awk '$2 == "disk" && $3 == "0" { print $1; exit }' | tr -d '\r'; }
+guest_boot_dev() {
+  local src pk
+  src=$(ssh_guest findmnt -no SOURCE /run/live/medium 2>/dev/null | tr -d '\r' | head -1)
+  [ -n "$src" ] || src=$(ssh_guest findmnt -no SOURCE /lib/live/mount/medium 2>/dev/null | tr -d '\r' | head -1)
+  [ -n "$src" ] || { echo ""; return; }
+  pk=$(ssh_guest lsblk -no PKNAME "$src" 2>/dev/null | tr -d '\r' | head -1)
+  [ -n "$pk" ] && echo "$pk" || basename "$src"
+}
+
+wait_provisioned() { # $1 profile $2 cap-secs — installed first boot provisions fresh
+  local prof="$1" cap="$2" t0; t0=$(now_s)
+  while [ $(( $(now_s) - t0 )) -lt "$cap" ]; do
+    if ssh_guest 'test -f /var/lib/s26/firstboot-done && echo DONE' 2>/dev/null | grep -q DONE; then
+      jsetp "$prof" provision_done "1"; jsetpn "$prof" provision_wait_s "$(( $(now_s) - t0 ))"
+      log "[$prof] provisioning complete (firstboot-done) after $(( $(now_s) - t0 ))s wait"
+      return 0
+    fi
+    sleep 15
+  done
+  jsetp "$prof" provision_done "0-cap-${cap}s"
+  log "[$prof] provisioning not complete within ${cap}s (recorded; home proof uses adb state)"
+  return 1
+}
+
+installed_evidence() { # $1 profile
+  local prof="$1"
+  {
+    echo "== cmdline =="; ssh_guest cat /proc/cmdline
+    echo "== root mount =="; ssh_guest 'findmnt -no SOURCE,FSTYPE /; mount | grep -E " on / |/boot|/boot/efi"'
+    echo "== fstab =="; ssh_guest cat /etc/fstab
+    echo "== crypttab =="; ssh_sudo cat /etc/crypttab
+    echo "== grub.cfg =="; ssh_sudo cat /boot/grub/grub.cfg
+    echo "== tab-install.conf =="; ssh_guest cat /etc/tab-install.conf
+    echo "== firstboot marker / lab mode =="; ssh_guest 'ls -l /var/lib/s26/firstboot-done 2>&1; ls -l /etc/s26-lab-mode 2>&1'
+    echo "== lsblk =="; ssh_guest lsblk -f
+    echo "== df =="; ssh_guest 'df -h / /boot /boot/efi 2>&1'
+  } > "$LOGS/installed-$prof.txt" 2>&1 || true
+  log "[$prof] installed evidence: logs/installed-$prof.txt"
+}
+
+write_install_marker() {
+  ssh_guest "echo $INSTALL_TOKEN > ~/tab-install-marker.txt" || true
+  [ -n "$ADB_TARGET" ] && adb_shell "echo $INSTALL_TOKEN > /sdcard/tab-install-marker.txt" >/dev/null 2>&1 || true
+  log "install markers written (linux home + android /sdcard)"
+}
+check_install_marker() { # $1 profile -> 0 if both markers present
+  local prof="$1" lm="" am=""
+  lm=$(ssh_guest 'cat ~/tab-install-marker.txt 2>/dev/null' | tr -d '\r' | head -1)
+  [ -n "$ADB_TARGET" ] && am=$(adb_shell 'cat /sdcard/tab-install-marker.txt 2>/dev/null' | tr -d '\r')
+  jsetp "$prof" install_marker_linux "${lm:-absent}"; jsetp "$prof" install_marker_android "${am:-absent}"
+  log "[$prof] install markers linux=${lm:-absent} android=${am:-absent}"
+  [ "$lm" = "$INSTALL_TOKEN" ] && [ "$am" = "$INSTALL_TOKEN" ]
+}
+
+boot_live_install() { # $1 prof $2 edition(open|private) $3 target_img
+  local prof="$1" ed="$2" target="$3" img persist
+  CURRENT_EDITION="tab_$ed"
+  if [ "$ed" = "open" ]; then img="$IMAGE_OPEN"; persist="$PERSIST_OPEN"; EXPECTED_LABEL="tabopen"
+  else img="$IMAGE_PRIVATE"; persist="$PERSIST_PRIVATE"; EXPECTED_LABEL="tabpriv"; fi
+  start_qemu_install "$prof" "$img" "$persist" "$target" || { jsetp "$prof" harness "qemu-start-failed"; return 1; }
+  grub_select "$prof" "$ENTRY_KIOSK"
+  if [ "$ed" = "private" ]; then luks_unlock "$prof" 0 "$LUKS_PASS" || true
+  else watch_no_prompt "$prof" 60 || true; fi
+  wait_linux "$prof" || { log "[$prof] live boot unproven"; return 1; }
+  collect_linux "$prof" || true
+  ssh_up || { log "[$prof] ssh down; cannot run tab-install"; return 1; }
+  ssh_guest 'ls -l /usr/local/bin/tab-install; command -v parted grub-install unsquashfs' >>"$MAIN_LOG" 2>&1 || true
+  return 0
+}
+
+boot_installed() { # $1 prof $2 target_img $3 entry $4 unlock(none|correct|wrong2) [$5 pass]
+  local prof="$1" target="$2" entry="$3" unlock="$4" pass="${5:-}"
+  EXPECTED_LABEL="none"
+  start_qemu_install "$prof" "" "" "$target" || { jsetp "$prof" harness "qemu-start-failed"; return 1; }
+  grub_select_installed "$prof" "$entry"
+  case "$unlock" in
+    correct) luks_unlock "$prof" 0 "$pass" || true ;;
+    wrong2) luks_unlock "$prof" 2 "$pass" || true ;;
+  esac
+  wait_linux "$prof" || { log "[$prof] installed Linux boot unproven"; return 1; }
+  collect_linux "$prof" || true
+  installed_evidence "$prof"
+  return 0
+}
+
+host_check_installed() { # $1 img $2 prof — host-side layout/config evidence
+  local img="$1" prof="$2" out="$LOGS/install-$prof-hostcheck.txt" loop="" rootp="" espp="" p lbl
+  {
+    echo "== sgdisk -p =="; sgdisk -p "$img" 2>&1
+    echo "== image blkid =="; blkid "$img" 2>&1
+  } > "$out" 2>&1
+  loop=$(sudo losetup -f --show -P "$img" 2>>"$MAIN_LOG") || loop=""
+  if [ -n "$loop" ]; then
+    for p in "$loop"p*; do
+      [ -b "$p" ] || continue
+      lbl=$(sudo blkid -s LABEL -o value "$p" 2>/dev/null)
+      [ "$lbl" = "tabroot" ] && rootp="$p"
+      [ "$lbl" = "TABESP" ] && espp="$p"
+      echo "partition $p label=${lbl:-none} type=$(sudo blkid -s TYPE -o value "$p" 2>/dev/null)" >> "$out"
+    done
+    sudo mkdir -p /mnt/cb3100-inst /mnt/cb3100-inst-esp
+    if [ -n "$rootp" ] && sudo mount -o ro "$rootp" /mnt/cb3100-inst 2>>"$MAIN_LOG"; then
+      {
+        echo "== /etc/fstab =="; cat /mnt/cb3100-inst/etc/fstab
+        echo "== /boot/grub/grub.cfg =="; cat /mnt/cb3100-inst/boot/grub/grub.cfg 2>&1
+        echo "== menuentries =="; grep -c '^menuentry' /mnt/cb3100-inst/boot/grub/grub.cfg 2>&1
+        echo "== firstboot-done present? =="; ls -l /mnt/cb3100-inst/var/lib/s26/firstboot-done 2>&1
+        echo "== lab mode present? =="; ls -l /mnt/cb3100-inst/etc/s26-lab-mode 2>&1
+        echo "== tab-install.conf =="; cat /mnt/cb3100-inst/etc/tab-install.conf 2>&1
+        echo "== root df =="; df -h /mnt/cb3100-inst | tail -1
+      } >> "$out" 2>&1
+      sudo umount /mnt/cb3100-inst
+    fi
+    if [ -n "$espp" ] && sudo mount -o ro "$espp" /mnt/cb3100-inst-esp 2>>"$MAIN_LOG"; then
+      { echo "== ESP tree =="; find /mnt/cb3100-inst-esp -maxdepth 3 -type f | head -20; } >> "$out" 2>&1
+      sudo umount /mnt/cb3100-inst-esp
+    fi
+    sudo losetup -d "$loop" >>"$MAIN_LOG" 2>&1 || true
+  fi
+  local entries firstboot_absent lab_present
+  entries=$(grep -A1 'menuentries' "$out" 2>/dev/null | tail -1 | tr -d ' ')
+  grep -q 'firstboot-done.*No such file' "$out" && firstboot_absent=1 || firstboot_absent=0
+  grep -q 's26-lab-mode' "$out" && lab_present=1 || lab_present=0
+  jsetp "$prof" host_grub_menuentries "${entries:-unknown}"
+  jsetp "$prof" host_firstboot_marker_absent "$firstboot_absent"
+  jsetp "$prof" host_lab_mode_present "$lab_present"
+  log "[$prof] host check: grub entries=${entries:-?} firstboot_absent=$firstboot_absent lab_mode=$lab_present (logs/install-$prof-hostcheck.txt)"
+}
+
+run_install_ir() {
+  log "=== INSTALL IR: replace, Tab-Open (blank 20G virtio disk) ==="
+  rm -f "$IR_IMG"; truncate -s 20G "$IR_IMG"
+  if ! boot_live_install IR0 open "$IR_IMG"; then
+    jset install replace_ok "0-live-boot-failed"; stop_qemu IR0; return 1
+  fi
+  local tdev bdev
+  tdev=$(guest_target_dev); bdev=$(guest_boot_dev)
+  log "[IR0] target dev=${tdev:-?} boot dev=${bdev:-?}"
+  jset install ir_target_dev "${tdev:-unknown}"; jset install ir_boot_dev "${bdev:-unknown}"
+  if [ -z "$tdev" ] || [ -z "$bdev" ]; then
+    jset install replace_ok "0-device-discovery-failed"; stop_qemu IR0; return 1
+  fi
+  # Refusals: boot disk, wrong confirm, removable persistence disk.
+  local r_ok=1
+  run_tab_install install-refusal-bootdisk.txt 120 "--lab --disk /dev/$bdev --mode replace --edition open --confirm $bdev --confirm-mode replace --confirm-install INSTALL"
+  if [ "$INSTALL_RC" != "0" ] && grep -q REFUSED "$LOGS/install-refusal-bootdisk.txt"; then jset install refusal_bootdisk "1"; else jset install refusal_bootdisk "0 rc=$INSTALL_RC"; r_ok=0; fi
+  run_tab_install install-refusal-confirm.txt 120 "--lab --disk /dev/$tdev --mode replace --edition open --confirm wrongname --confirm-mode replace --confirm-install INSTALL"
+  if [ "$INSTALL_RC" != "0" ] && grep -q REFUSED "$LOGS/install-refusal-confirm.txt"; then jset install refusal_wrong_confirm "1"; else jset install refusal_wrong_confirm "0 rc=$INSTALL_RC"; r_ok=0; fi
+  local pdev
+  pdev=$(ssh_guest 'blkid -t LABEL=tabopen -o device' 2>/dev/null | tr -d '\r' | head -1); pdev=$(basename "$pdev")
+  if [ -n "$pdev" ] && [ "$pdev" != "$tdev" ]; then
+    run_tab_install install-refusal-removable.txt 120 "--lab --disk /dev/$pdev --mode replace --edition open --confirm $pdev --confirm-mode replace --confirm-install INSTALL"
+    if [ "$INSTALL_RC" != "0" ] && grep -q REFUSED "$LOGS/install-refusal-removable.txt"; then jset install refusal_removable "1"; else jset install refusal_removable "0 rc=$INSTALL_RC"; r_ok=0; fi
+  else
+    jset install refusal_removable "unproven-persistence-dev-not-found"
+  fi
+  jset install refusals_ok "$r_ok"
+  jset install refusals_evidence "logs/install-refusal-bootdisk.txt + install-refusal-confirm.txt + install-refusal-removable.txt (nonzero rc + REFUSED)"
+  # Install.
+  run_tab_install install-IR.log 1800 "--lab --disk /dev/$tdev --mode replace --edition open --confirm $tdev --confirm-mode replace --confirm-install INSTALL"
+  jsetn install replace_install_s "$INSTALL_DUR"
+  if [ "$INSTALL_RC" != "0" ]; then
+    jset install replace_ok "0-installer-rc-$INSTALL_RC"; stop_qemu IR0; return 1
+  fi
+  jset install replace_installer "1 (logs/install-IR.log)"
+  stop_qemu IR0
+  host_check_installed "$IR_IMG" IR
+  # Installed boot 1: internal disk only.
+  CURRENT_EDITION="tab_open"
+  if boot_installed IR1 "$IR_IMG" 0 none; then
+    if wait_android IR1; then
+      wait_provisioned IR1 1500 || true
+      adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
+      adb_screencap IR1-02-installed-home || true
+      qemu_screendump IR1-02b-installed-kiosk
+      write_install_marker
+      jset install replace_home "1 (shots/IR1-02-installed-home.png)"
+    else
+      jset install replace_home "0-waydroid-down"
+    fi
+  else
+    jset install replace_home "0-boot-failed"
+  fi
+  stop_qemu IR1
+  # Installed boot 2: marker survival.
+  if boot_installed IR2 "$IR_IMG" 0 none; then
+    wait_android IR2 || true
+    if check_install_marker IR2; then jset install replace_marker_survives "1"; else jset install replace_marker_survives "0"; fi
+    adb_screencap IR2-02-installed-home || true
+  fi
+  stop_qemu IR2
+  local ok=0
+  [ "$(vget "d['install'].get('replace_home','')")" = "1 (shots/IR1-02-installed-home.png)" ] && \
+  [ "$(vget "d['install'].get('replace_marker_survives','')")" = "1" ] && ok=1
+  jset install replace_ok "$ok"
+  log "INSTALL IR verdict: replace_ok=$ok"
+}
+
+slice_hash() { # $1 img $2 first-sector $3 last-sector -> sha256 of the byte slice
+  python3 - "$1" "$2" "$3" <<'PYEOF'
+import hashlib, sys
+img, s, e = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+h = hashlib.sha256()
+with open(img, "rb") as f:
+    f.seek(s * 512)
+    left = (e - s + 1) * 512
+    while left > 0:
+        chunk = f.read(min(8 * 1024 * 1024, left))
+        if not chunk:
+            break
+        h.update(chunk)
+        left -= len(chunk)
+print(h.hexdigest())
+PYEOF
+}
+
+ID_BOOTMGR_HASH_BEFORE=""; ID_NTFS_HASH_BEFORE=""; ID_NTFS_LINE_BEFORE=""
+make_id_target() {
+  rm -f "$ID_IMG"; truncate -s 20G "$ID_IMG"
+  log "creating ID Windows-like target (GPT: ESP 512M stub bootmgr + NTFS 6G + ~13G free)"
+  sgdisk -Z "$ID_IMG" >>"$MAIN_LOG" 2>&1
+  sgdisk -n 1:2048:+512M -t 1:EF00 -c 1:"EFI System" "$ID_IMG" >>"$MAIN_LOG" 2>&1
+  sgdisk -n 2:0:+6G -t 2:0700 -c 2:"WINDOWS" "$ID_IMG" >>"$MAIN_LOG" 2>&1
+  local esp="$OUT_DIR/install-id-esp.img"
+  truncate -s 512M "$esp"; mkfs.vfat -n ESP "$esp" >>"$MAIN_LOG" 2>&1
+  local grubefi=""
+  for g in /usr/lib/grub/x86_64-efi/monolithic/grubx64.efi /usr/lib/grub/x86_64-efi/grubx64.efi; do [ -f "$g" ] && grubefi="$g" && break; done
+  [ -n "$grubefi" ] || { log "ID target: no grubx64.efi for stub bootmgr"; return 1; }
+  mmd -i "$esp" ::EFI ::EFI/BOOT ::EFI/Microsoft ::EFI/Microsoft/Boot ::boot ::boot/grub >>"$MAIN_LOG" 2>&1 || true
+  mcopy -i "$esp" "$grubefi" ::EFI/Microsoft/Boot/bootmgfw.efi >>"$MAIN_LOG" 2>&1
+  mcopy -i "$esp" "$grubefi" ::EFI/BOOT/BOOTX64.EFI >>"$MAIN_LOG" 2>&1
+  printf 'set timeout=10\nmenuentry "WINDOWS-STUB-BOOTMGR" { echo WINDOWS_STUB_BOOTMGR_REACHED; sleep 20 }\n' > /tmp/id-stub.cfg
+  mcopy -i "$esp" /tmp/id-stub.cfg ::boot/grub/grub.cfg >>"$MAIN_LOG" 2>&1
+  printf 'WINDOWS-ESP-MARKER\n' > /tmp/id-esp-marker.txt
+  mcopy -i "$esp" /tmp/id-esp-marker.txt ::windows-esp-marker.txt >>"$MAIN_LOG" 2>&1
+  mcopy -i "$esp" ::EFI/Microsoft/Boot/bootmgfw.efi /tmp/bootmgfw-before.efi >>"$MAIN_LOG" 2>&1
+  ID_BOOTMGR_HASH_BEFORE=$(sha256sum /tmp/bootmgfw-before.efi | awk '{print $1}')
+  dd if="$esp" of="$ID_IMG" bs=512 seek=2048 conv=notrunc >>"$MAIN_LOG" 2>&1
+  local loop
+  loop=$(sudo losetup -f --show -P "$ID_IMG" 2>>"$MAIN_LOG") || loop=""
+  [ -n "$loop" ] || { log "ID target: losetup failed"; return 1; }
+  sudo mkntfs -F -L WINDOWS "${loop}p2" >>"$MAIN_LOG" 2>&1 || sudo mkfs.ntfs -F -L WINDOWS "${loop}p2" >>"$MAIN_LOG" 2>&1
+  sudo mkdir -p /mnt/cb3100-idntfs
+  if sudo mount -t ntfs3 "${loop}p2" /mnt/cb3100-idntfs 2>>"$MAIN_LOG" || sudo mount "${loop}p2" /mnt/cb3100-idntfs 2>>"$MAIN_LOG"; then
+    echo "WINDOWS-INTERNAL-MARKER" | sudo tee /mnt/cb3100-idntfs/windows-marker.txt >/dev/null
+    sudo mkdir -p /mnt/cb3100-idntfs/Users/Test/Documents
+    echo "user document that Tab must never modify" | sudo tee /mnt/cb3100-idntfs/Users/Test/Documents/keep.txt >/dev/null
+    sudo umount /mnt/cb3100-idntfs
+  fi
+  sudo losetup -d "$loop" >>"$MAIN_LOG" 2>&1 || true
+  sgdisk -p "$ID_IMG" > "$LOGS/install-ID-partitions-before.txt" 2>&1
+  ID_NTFS_LINE_BEFORE=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | grep -E 'First sector|Last sector|Partition unique GUID' | tr '\n' ' ')
+  local fs ls_
+  fs=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | awk '/First sector/ { print $3 }')
+  ls_=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | awk '/Last sector/ { print $3 }')
+  ID_NTFS_HASH_BEFORE=$(slice_hash "$ID_IMG" "$fs" "$ls_")
+  jset install id_bootmgr_hash_before "$ID_BOOTMGR_HASH_BEFORE"
+  jset install id_ntfs_hash_before "$ID_NTFS_HASH_BEFORE"
+  jset install id_stub "EFI/Microsoft/Boot/bootmgfw.efi = GRUB stub PE (WINDOWS-STUB-BOOTMGR menu) + NTFS WINDOWS 6G + free space; stub chainload proves the entry executes the boot-manager path, not real Windows boot"
+  log "ID target ready: bootmgr sha256=$ID_BOOTMGR_HASH_BEFORE ntfs slice sha256=$ID_NTFS_HASH_BEFORE"
+}
+
+run_install_id() {
+  log "=== INSTALL ID: alongside Windows, Tab-Open (dual-boot) ==="
+  make_id_target || { jset install dualboot_ok "0-target-create-failed"; return 1; }
+  if ! boot_live_install ID0 open "$ID_IMG"; then
+    jset install dualboot_ok "0-live-boot-failed"; stop_qemu ID0; return 1
+  fi
+  local tdev
+  tdev=$(guest_target_dev)
+  log "[ID0] target dev=${tdev:-?}"
+  if [ -z "$tdev" ]; then jset install dualboot_ok "0-device-discovery-failed"; stop_qemu ID0; return 1; fi
+  run_tab_install install-ID.log 1800 "--lab --disk /dev/$tdev --mode alongside --edition open --confirm $tdev --confirm-mode alongside --confirm-install INSTALL"
+  jsetn install dualboot_install_s "$INSTALL_DUR"
+  if [ "$INSTALL_RC" != "0" ]; then
+    jset install dualboot_ok "0-installer-rc-$INSTALL_RC"; stop_qemu ID0; return 1
+  fi
+  jset install dualboot_installer "1 (logs/install-ID.log)"
+  stop_qemu ID0
+  host_check_installed "$ID_IMG" ID
+  # Host-side Windows-untouched proofs.
+  sgdisk -p "$ID_IMG" > "$LOGS/install-ID-partitions-after.txt" 2>&1
+  local ntfs_line_after fs ls_ ntfs_hash_after bootmgr_hash_after loop
+  ntfs_line_after=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | grep -E 'First sector|Last sector|Partition unique GUID' | tr '\n' ' ')
+  fs=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | awk '/First sector/ { print $3 }')
+  ls_=$(sgdisk -i 2 "$ID_IMG" 2>/dev/null | awk '/Last sector/ { print $3 }')
+  ntfs_hash_after=$(slice_hash "$ID_IMG" "$fs" "$ls_")
+  [ "$ntfs_line_after" = "$ID_NTFS_LINE_BEFORE" ] && [ "$ntfs_hash_after" = "$ID_NTFS_HASH_BEFORE" ] \
+    && jset install dualboot_ntfs_untouched "1 (partition line + NTFS slice hash unchanged)" \
+    || jset install dualboot_ntfs_untouched "0 line_same=$([ "$ntfs_line_after" = "$ID_NTFS_LINE_BEFORE" ] && echo 1 || echo 0) hash $ID_NTFS_HASH_BEFORE->$ntfs_hash_after"
+  loop=$(sudo losetup -f --show -P "$ID_IMG" 2>>"$MAIN_LOG") || loop=""
+  bootmgr_hash_after=""
+  if [ -n "$loop" ]; then
+    sudo mkdir -p /mnt/cb3100-inst-esp
+    if sudo mount -o ro "${loop}p1" /mnt/cb3100-inst-esp 2>>"$MAIN_LOG"; then
+      bootmgr_hash_after=$(sha256sum /mnt/cb3100-inst-esp/EFI/Microsoft/Boot/bootmgfw.efi 2>/dev/null | awk '{print $1}')
+      { echo "== ESP after install =="; find /mnt/cb3100-inst-esp -maxdepth 4 -type f; echo "== esp marker =="; cat /mnt/cb3100-inst-esp/windows-esp-marker.txt 2>&1; } > "$LOGS/install-ID-esp-after.txt" 2>&1
+      sudo umount /mnt/cb3100-inst-esp
+    fi
+    sudo losetup -d "$loop" >>"$MAIN_LOG" 2>&1 || true
+  fi
+  [ -n "$bootmgr_hash_after" ] && [ "$bootmgr_hash_after" = "$ID_BOOTMGR_HASH_BEFORE" ] \
+    && jset install dualboot_bootmgr_untouched "1 (bootmgfw.efi sha256 unchanged)" \
+    || jset install dualboot_bootmgr_untouched "0 $ID_BOOTMGR_HASH_BEFORE->$bootmgr_hash_after"
+  if grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/install-ID-hostcheck.txt"; then
+    jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)"
+  else
+    jset install dualboot_windows_entry "0 (see logs/install-ID-hostcheck.txt)"
+  fi
+  # Installed boot 1: Tab entry -> home. Menu shot = dual-boot menu proof.
+  CURRENT_EDITION="tab_open"
+  if boot_installed ID1 "$ID_IMG" 0 none; then
+    if wait_android ID1; then
+      wait_provisioned ID1 900 || true
+      adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
+      adb_screencap ID1-02-installed-home || true
+      qemu_screendump ID1-02b-installed-kiosk
+      jset install dualboot_home "1 (shots/ID1-02-installed-home.png; menu shots/ID1-00-grub.png)"
+    else
+      jset install dualboot_home "0-waydroid-down"
+    fi
+  else
+    jset install dualboot_home "0-boot-failed"
+  fi
+  stop_qemu ID1
+  # Installed boot 2: Windows entry -> stub boot manager screen.
+  EXPECTED_LABEL="none"
+  if start_qemu_install ID2 "" "" "$ID_IMG"; then
+    grub_select_installed ID2 3
+    sleep 12; qemu_screendump ID2-windows-stub
+    local mh sh2
+    mh=$(shot_hash "$SHOTS/ID2-00-grub.png"); sh2=$(shot_hash "$SHOTS/ID2-windows-stub.png")
+    if [ -n "$sh2" ] && [ "$sh2" != "$mh" ]; then
+      jset install dualboot_chainload "1 (frame left the Tab menu for the stub boot manager; shots/ID2-windows-stub.png — stub chainload only, real Windows boot is a user-Dell proof)"
+    else
+      jset install dualboot_chainload "0-frame-stuck-at-menu (shots/ID2-windows-stub.png)"
+    fi
+  fi
+  stop_qemu_hard ID2
+  local ok=0
+  [ "$(vget "d['install'].get('dualboot_home','')")" = "1 (shots/ID1-02-installed-home.png; menu shots/ID1-00-grub.png)" ] && \
+  [ "$(vget "d['install'].get('dualboot_windows_entry','')")" = "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)" ] && \
+  [ "$(vget "d['install'].get('dualboot_bootmgr_untouched','')")" = "1 (bootmgfw.efi sha256 unchanged)" ] && \
+  [ "$(vget "d['install'].get('dualboot_ntfs_untouched','')")" = "1 (partition line + NTFS slice hash unchanged)" ] && ok=1
+  jset install dualboot_ok "$ok"
+  log "INSTALL ID verdict: dualboot_ok=$ok"
+}
+
+offline_ip_checks() {
+  log "OFFLINE install-IP: examining $IP_IMG root partition without passphrase"
+  local loop luksp="" p
+  loop=$(sudo losetup -f --show -P "$IP_IMG" 2>>"$MAIN_LOG") || loop=""
+  if [ -z "$loop" ]; then jset install private_offline_unreadable "0-losetup-failed"; return 1; fi
+  for p in "$loop"p*; do
+    [ -b "$p" ] || continue
+    [ "$(sudo blkid -s TYPE -o value "$p" 2>/dev/null)" = "crypto_LUKS" ] && luksp="$p"
+  done
+  {
+    echo "== partitions =="; sgdisk -p "$IP_IMG" 2>&1
+    echo "== LUKS partition: ${luksp:-none} =="
+    echo "== cryptsetup isLuks =="; cryptsetup isLuks "$luksp"; echo "rc=$?"
+    echo "== luksDump header =="; cryptsetup luksDump "$luksp" 2>&1 | head -30
+    echo "== mount without passphrase (must fail) =="
+    sudo mkdir -p /mnt/cb3100-ipoff
+    sudo mount -o ro "$luksp" /mnt/cb3100-ipoff 2>&1; echo "mount rc=$?"
+    sudo umount /mnt/cb3100-ipoff 2>/dev/null || true
+    echo "== open with wrong passphrase (must fail) =="
+    printf '%s' "$WRONG_PASS" | sudo cryptsetup open --key-file - "$luksp" cb3100ipoff 2>&1; echo "open rc=$?"
+    sudo cryptsetup close cb3100ipoff 2>/dev/null || true
+    echo "== open with lab install passphrase (must succeed) =="
+    printf '%s' "$LAB_INSTALL_PASS" | sudo cryptsetup open --key-file - "$luksp" cb3100ipoff 2>&1; echo "open rc=$?"
+    if sudo mount -o ro /dev/mapper/cb3100ipoff /mnt/cb3100-ipoff 2>&1; then
+      echo "== fstab =="; cat /mnt/cb3100-ipoff/etc/fstab
+      echo "== crypttab =="; cat /mnt/cb3100-ipoff/etc/crypttab
+      echo "== firstboot-done present? =="; ls -l /mnt/cb3100-ipoff/var/lib/s26/firstboot-done 2>&1
+      sudo umount /mnt/cb3100-ipoff
+    fi
+    sudo cryptsetup close cb3100ipoff 2>/dev/null || true
+    echo "== raw grep lab passphrase in image (must be 0) =="
+    grep -a -c "$LAB_INSTALL_PASS" "$IP_IMG" || echo "grep rc=$? (1 = absent, expected)"
+  } > "$LOGS/install-IP-offline.txt" 2>&1
+  sudo losetup -d "$loop" >>"$MAIN_LOG" 2>&1 || true
+  local isluks=0 mount_fails=0 wrong_fails=0 pass_absent=0
+  [ -n "$luksp" ] && isluks=1
+  grep -q "mount rc=0" "$LOGS/install-IP-offline.txt" || mount_fails=1
+  grep -q "No key available" "$LOGS/install-IP-offline.txt" && wrong_fails=1
+  grep -a -q "$LAB_INSTALL_PASS" "$IP_IMG" || pass_absent=1
+  jset install private_offline_is_luks "$isluks"
+  jset install private_offline_mount_fails "$mount_fails"
+  jset install private_offline_wrong_pass_fails "$wrong_fails"
+  jset install private_offline_passphrase_absent_raw "$pass_absent"
+  jset install private_offline_unreadable "$([ "$isluks" = 1 ] && [ "$mount_fails" = 1 ] && [ "$wrong_fails" = 1 ] && echo 1 || echo 0)"
+  jset install private_offline_evidence "logs/install-IP-offline.txt (isLuks + mount/open failure rc + fstab/crypttab read after correct unlock)"
+  log "OFFLINE install-IP: isLuks=$isluks mount_fails=$mount_fails wrong_fails=$wrong_fails pass_absent=$pass_absent"
+}
+
+run_install_ip() {
+  log "=== INSTALL IP: replace, Tab-Private (LUKS2 root) ==="
+  rm -f "$IP_IMG"; truncate -s 20G "$IP_IMG"
+  if ! boot_live_install IP0 private "$IP_IMG"; then
+    jset install private_ok "0-live-boot-failed"; stop_qemu IP0; return 1
+  fi
+  local tdev
+  tdev=$(guest_target_dev)
+  log "[IP0] target dev=${tdev:-?}"
+  if [ -z "$tdev" ]; then jset install private_ok "0-device-discovery-failed"; stop_qemu IP0; return 1; fi
+  ssh_sudo "sh -c 'printf %s $LAB_INSTALL_PASS > /run/tab-lab-pass; chmod 600 /run/tab-lab-pass'" >/dev/null 2>&1
+  run_tab_install install-IP.log 1800 "--lab --disk /dev/$tdev --mode replace --edition private --passphrase-file /run/tab-lab-pass --confirm $tdev --confirm-mode replace --confirm-install INSTALL"
+  jsetn install private_install_s "$INSTALL_DUR"
+  if grep -q "$LAB_INSTALL_PASS" "$LOGS/install-IP.log"; then
+    jset install private_passphrase_not_logged "0-LEAKED-INTO-INSTALL-LOG"
+  else
+    jset install private_passphrase_not_logged "1"
+  fi
+  if [ "$INSTALL_RC" != "0" ]; then
+    jset install private_ok "0-installer-rc-$INSTALL_RC"; stop_qemu IP0; return 1
+  fi
+  jset install private_installer "1 (logs/install-IP.log)"
+  local rec_pass
+  rec_pass=$(ssh_sudo "cat /run/tab-lab-pass.recovery" 2>/dev/null | tr -d '\r' | head -1)
+  if [ -n "$rec_pass" ]; then jset install private_recovery_file "1 (recovery keyslot generated; value held host-side only for unlock proof)"; else jset install private_recovery_file "0"; fi
+  stop_qemu IP0
+  offline_ip_checks
+  # Installed boot 1: wrong x2 (never unlocks) then recovery unlock.
+  CURRENT_EDITION="tab_private"
+  if boot_installed IP1 "$IP_IMG" 0 wrong2 "$rec_pass"; then
+    jset install private_wrong_x2_locked "$(vget "d['profiles'].get('IP1',{}).get('wrong_pass_all_locked','0')")"
+    jset install private_recovery_unlock "$(vget "d['profiles'].get('IP1',{}).get('luks_unlock_ok','0')")"
+    if wait_android IP1; then
+      wait_provisioned IP1 600 || true
+      adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
+      adb_screencap IP1-02-installed-home || true
+      write_install_marker
+      jset install private_home_recovery_boot "1 (shots/IP1-02-installed-home.png)"
+    else
+      jset install private_home_recovery_boot "0-waydroid-down"
+    fi
+  else
+    jset install private_home_recovery_boot "0-boot-failed"
+  fi
+  stop_qemu IP1
+  # Installed boot 2: main passphrase unlock + marker survival.
+  if boot_installed IP2 "$IP_IMG" 0 correct "$LAB_INSTALL_PASS"; then
+    jset install private_main_unlock "$(vget "d['profiles'].get('IP2',{}).get('luks_unlock_ok','0')")"
+    wait_android IP2 || true
+    if check_install_marker IP2; then jset install private_marker_survives "1"; else jset install private_marker_survives "0"; fi
+    adb_screencap IP2-02-installed-home || true
+  fi
+  stop_qemu IP2
+  local ok=0
+  [ "$(vget "d['install'].get('private_wrong_x2_locked','')")" = "1" ] && \
+  [ "$(vget "d['install'].get('private_recovery_unlock','')")" = "1" ] && \
+  [ "$(vget "d['install'].get('private_main_unlock','')")" = "1" ] && \
+  [ "$(vget "d['install'].get('private_marker_survives','')")" = "1" ] && \
+  [ "$(vget "d['install'].get('private_offline_unreadable','')")" = "1" ] && \
+  [ "$(vget "d['install'].get('private_passphrase_not_logged','')")" = "1" ] && ok=1
+  jset install private_ok "$ok"
+  log "INSTALL IP verdict: private_ok=$ok"
+}
+
+run_install_suite() {
+  log "=== PC-INSTALL SUITE (tab-install: IR replace/Open, ID dual-boot/Open, IP Private replace) ==="
+  make_open_persistence "$PERSIST_OPEN" 6G tabopen || log "WARN open persistence creation failed"
+  make_private_persistence "$PERSIST_PRIVATE" 6G cb3100persist || log "WARN private persistence creation failed"
+  jset install suite "IR replace/Open + refusals; ID alongside/Open dual-boot (stub bootmgfw chainload); IP replace/Private (recovery unlock, wrong-pass lockout, offline unreadable)"
+  jset install note "Installed boots run the target disk alone (no USB stick). The ID Windows entry chainloads a stub bootmgfw.efi: that proves the entry executes the Windows boot-manager path and that bootmgfw.efi/NTFS are untouched; real Windows boot remains a user-Dell proof. Lab install passphrase is harness-created (lab-install-pass) and never a user secret; the generated recovery passphrase is used host-side for the unlock proof and never recorded in verdicts."
+  if [ -f "$IMAGE_OPEN" ]; then run_install_ir; else jset install replace_ok "0-open-image-missing"; fi
+  if [ -f "$IMAGE_OPEN" ]; then run_install_id; else jset install dualboot_ok "0-open-image-missing"; fi
+  if [ -f "$IMAGE_PRIVATE" ]; then run_install_ip; else jset install private_ok "0-private-image-missing"; fi
+}
+
 run_smoke() {
   log "SMOKE: stock Debian live ISO, profile A hardware, USB boot, GRUB driving + frame progression"
   CURRENT_EDITION=""
@@ -1480,6 +2064,10 @@ run_smoke() {
 
 run_full() {
   build_apk_map
+  if [ "$PROFILE_MATRIX" = "install" ]; then
+    run_install_suite
+    return 0
+  fi
   make_internal_disk
   make_shared_disk
   # Priority order: Open (1) -> Private (2) -> Migration (3)
@@ -1490,6 +2078,9 @@ run_full() {
     run_fallthrough
   elif [ "$PROFILE_MATRIX" = "full" ]; then
     jset migration harness "skipped — needs both edition images"
+  fi
+  if [ "$PROFILE_MATRIX" = "full" ]; then
+    run_install_suite
   fi
   local hash_final; hash_final=$(sha256sum "$INTERNAL_IMG" | awk '{print $1}')
   jset coexistence internal_hash_final "$hash_final"
@@ -1551,6 +2142,12 @@ for ed, profs in (("tab_open", ["OA", "OA2", "OB", "OD", "MO"]), ("tab_private",
 # Migration rollup
 M["path"] = "Tab-Open backup -> rewrite stick with Tab-Private.iso -> Private setup (recovery slot) -> restore -> data present (user's exact switch path)"
 M["migration_ok"] = "1" if (M.get("backup_ok") == "1" and M.get("markers_present_after") == "1" and M.get("private_unlock_after") == "1") else "0"
+# PC-install rollup (tab-install)
+I = d.setdefault("install", {})
+for k in ("replace_ok", "dualboot_ok", "private_ok", "refusals_ok"):
+    I.setdefault(k, "unproven-not-run")
+I["evidence"] = "logs/install-IR.log, install-ID.log, install-IP.log (installer runs); logs/install-refusal-*.txt; logs/installed-IR1/IR2/ID1/IP1/IP2.txt (fstab/crypttab/grub.cfg from installed boots); logs/install-IR/ID-hostcheck.txt; logs/install-IP-offline.txt; shots/IR1-02-installed-home.png, ID1-00-grub.png (dual menu), ID1-02-installed-home.png, ID2-windows-stub.png, IP1/IP2-02-installed-home.png"
+I["limits"] = "Lab proves install mechanics on QEMU virtio disks with fresh OVMF vars (removable fallback boot path). Real-hardware limits stay user-Dell proofs: Dell 16GB eMMC replace fit (rootfs size recorded in hostcheck df), MrChromebox boot-menu behaviour, Secure Boot (installed GRUB is unsigned grub-install --removable; Fleex MrChromebox runs SB off), and real Windows boot after alongside install (ID chainloads a stub bootmgfw.efi only)."
 # Checklist map: Dell3100-Open-ISO-Live-Test-Checklist.md items -> lab evidence
 d["checklist_map"] = {
   "boot_esc_usb_a": {"lab": "USB-storage (xHCI) boot + GRUB sendkey selection proven in QEMU/OVMF sim (shots/*-00-grub.png, boot_device per profile)", "decided_by": "user Dell (ESC menu + MrChromebox NVRAM + real USB-A port)"},
@@ -1562,6 +2159,7 @@ d["checklist_map"] = {
   "windows_intact_clock": {"lab": f"internal_hash_unchanged={C.get('internal_hash_unchanged')} ntfs_ro={C.get('ntfs_ro_mount_ok')} write_blocked={C.get('ntfs_write_blocked')} rtc_utc={C.get('rtc_utc_ok')} (Tab side only)", "decided_by": "user Dell (Windows boots, clock correct)"},
   "switch_to_tab_private": {"lab": f"migration_ok={M.get('migration_ok')} backup={M.get('backup_method')} restore={M.get('restore_method')} recovery_slot={M.get('recovery_slot')} keep_yes={M.get('shared_keep_yes')} keep_no={M.get('shared_keep_no')}; wrong/correct passphrase: PWRONG/PA", "decided_by": "lab for data path; user sets real passphrase + stores recovery offline"},
   "usb_speed_tier": {"lab": "benchmark binary output recorded if present in image (profiles.*.benchmark); QEMU storage is not USB flash", "decided_by": "user USB-SPEED-CHECK.ps1 on his 64GB stick"},
+  "pc_install_option": {"lab": f"install.replace_ok={I.get('replace_ok')} dualboot_ok={I.get('dualboot_ok')} private_ok={I.get('private_ok')} refusals_ok={I.get('refusals_ok')} (IR/ID/IP profiles; installed boots run the disk alone; ID Windows entry chainloads a stub bootmgfw.efi with bootmgfw/NTFS hashes unchanged)", "decided_by": "lab for install/boot mechanics; user Dell for 16GB eMMC fit, MrChromebox boot menu, and real Windows boot after alongside install"},
 }
 d["run"]["finished_utc"] = __import__("datetime").datetime.utcnow().isoformat() + "Z"
 if d["run"].get("harness") in (None, ""):
