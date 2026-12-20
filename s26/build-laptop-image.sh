@@ -140,7 +140,7 @@ SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
 # killed Settings + launcher (runs 49/51); RoleManager lives in an APEX jar
 # and cannot be patched, so grant GET_ROLE_HOLDERS instead.
 PERMS_MAP = {
- 'com.android.settings': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE,android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
+ 'com.android.settings': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE,android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS,android.permission.USE_BIOMETRIC_INTERNAL',
  'com.sec.android.app.launcher': 'android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS,android.permission.MANAGE_ACTIVITY_TASKS,android.permission.READ_FRAME_BUFFER',
  'com.sec.android.sdhms': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL',
 }
