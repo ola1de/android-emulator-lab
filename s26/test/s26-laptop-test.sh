@@ -68,6 +68,7 @@ provision() {
   # Setup wizard grabs HOME on first boot and blocks the launcher (run51).
   "$ADB" shell pm disable com.sec.android.app.SecSetupWizard >/dev/null 2>&1 || true
   "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity >> "$LOG" 2>&1 || true
+  "$ADB" shell cmd role add-role-holder android.app.role.HOME com.sec.android.app.launcher 0 >> "$LOG" 2>&1 || true
   echo "HOME resolves to:" >> "$LOG"
   "$ADB" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME >> "$LOG" 2>&1 || true
 }
@@ -128,7 +129,7 @@ case "$SETCODE" in
   *product*) echo "SETTINGS_FLAVOUR=SAMSUNG grafted SecSettings" >> "$LOG";;
   *) echo "SETTINGS_FLAVOUR=unknown" >> "$LOG";;
 esac
-for dpkg in com.sec.android.app.launcher com.android.settings; do
+for dpkg in com.sec.android.app.launcher com.android.settings com.sec.android.sdhms; do
   echo "PERMS $dpkg:" >> "$LOG"
   "$ADB" shell dumpsys package "$dpkg" 2>/dev/null | grep -E 'android.permission.(MANAGE_ROLE_HOLDERS|GET_ROLE_HOLDERS|INTERACT_ACROSS_USERS|ACCESS_KEYGUARD_SECURE_STORAGE)' >> "$LOG" || true
 done
