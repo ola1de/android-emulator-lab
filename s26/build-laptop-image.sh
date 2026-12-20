@@ -141,7 +141,7 @@ SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
 # and cannot be patched, so grant GET_ROLE_HOLDERS instead.
 PERMS_MAP = {
  'com.android.settings': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE,android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
- 'com.sec.android.app.launcher': 'android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
+ 'com.sec.android.app.launcher': 'android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS,android.permission.MANAGE_ACTIVITY_TASKS,android.permission.READ_FRAME_BUFFER',
  'com.sec.android.sdhms': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL',
 }
 # Components whose android:permission must be stripped so other grafted
@@ -251,7 +251,7 @@ SKIP_PKGS=$(cat /tmp/shareduser-skip.txt 2>/dev/null | tr '\n' ' ')
 # Excluded entirely: setup wizard grabs HOME and crash-loops (runs 51/52);
 # imsservice NCDFEs on the absent RCS HistoryLog jar; sve service create
 # fails. All three only pollute frames and burn CPU on the emulator.
-EXCLUDE_PKGS="com.sec.android.app.SecSetupWizard com.sec.imsservice com.sec.sve"
+EXCLUDE_PKGS="com.sec.android.app.SecSetupWizard com.sec.imsservice com.sec.sve com.sec.android.sdhms"
 for apk in assets/apks/*.apk; do
   name=$(basename "$apk" .apk)
   # com.android.providers.calendar: Samsung build duplicates the stock
