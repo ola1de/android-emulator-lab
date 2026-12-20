@@ -233,7 +233,7 @@ jobs:
       - name: Install QEMU + lab tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk mtools dosfstools grub-efi-amd64-bin
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk mtools dosfstools grub-efi-amd64-bin xvfb mesa-utils
           qemu-system-x86_64 --version | head -1
           sudo modprobe vgem || echo "vgem modprobe failed"
           sudo chmod 666 /dev/dri/renderD128 2>/dev/null || true
@@ -416,7 +416,7 @@ jobs:
           SYSTEM_TYPE: ${{ inputs.system_type }}
           LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
           OUT_DIR: cb3100-out
-        run: bash cb3100/lab/lab-test.sh
+        run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1920x1200x24" bash cb3100/lab/lab-test.sh
 
       - name: Show verdicts
         if: always()
