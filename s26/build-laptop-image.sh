@@ -74,6 +74,7 @@ putP() { # src dest [ctx]
   verify_size "$PRODIMG" "$1" "$2"
 }
 mkdirP() { dbgP "mkdir $1"; dbgP "sif $1 mode 040755"; dbgP "ea_set -f $WORKABS/ctx/system_file $1 security.selinux"; }
+mkdirS() { dbgS "mkdir $1"; dbgS "sif $1 mode 040755"; dbgS "ea_set -f $WORKABS/ctx/system_file $1 security.selinux"; }
 
 echo "== 3. Tab apps -> product/priv-app =="
 # Auto-patch: any harvested APK declaring a stock platform sharedUserId
@@ -517,6 +518,8 @@ print('privapp chunks verified: content + XML parse OK')"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
 # CSC feature files for SemCscFeature consumers (Camera etc.)
 if [ -d assets/csc-files ]; then
+  mkdirS "/system/etc/csc"
+  mkdirP "/etc/csc"
   for f in assets/csc-files/*.xml; do
     [ -f "$f" ] || continue
     putS "$f" "/system/etc/csc/$(basename "$f")"
