@@ -251,7 +251,7 @@ SKIP_PKGS=$(cat /tmp/shareduser-skip.txt 2>/dev/null | tr '\n' ' ')
 # Excluded entirely: setup wizard grabs HOME and crash-loops (runs 51/52);
 # imsservice NCDFEs on the absent RCS HistoryLog jar; sve service create
 # fails. All three only pollute frames and burn CPU on the emulator.
-EXCLUDE_PKGS="com.sec.android.app.SecSetupWizard com.sec.imsservice com.sec.sve com.sec.android.sdhms"
+EXCLUDE_PKGS="com.sec.android.app.SecSetupWizard com.sec.imsservice com.sec.sve com.sec.android.sdhms com.sec.android.app.bluetoothagent"
 for apk in assets/apks/*.apk; do
   name=$(basename "$apk" .apk)
   # com.android.providers.calendar: Samsung build duplicates the stock
