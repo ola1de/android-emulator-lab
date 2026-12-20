@@ -61,7 +61,21 @@ provision() {
   "$ADB" shell settings put global device_provisioned 1
   "$ADB" shell settings put global enable_freeform_support 1
   "$ADB" shell settings put global force_resizable_activities 1
+  "$ADB" shell settings put system screen_off_timeout 1800000
+  "$ADB" shell svc power stayon true 2>/dev/null || true
+  # Setup wizard grabs HOME on first boot and blocks the launcher (run51).
+  "$ADB" shell pm disable com.sec.android.app.SecSetupWizard >/dev/null 2>&1 || true
   "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity 2>/dev/null || true
+}
+wake() {
+  # Wake + dismiss keyguard. Run51 shots after 01-home were black: the
+  # framework restart in seed_wallpaper left the display off and HOME
+  # keyevents do not wake it.
+  "$ADB" shell input keyevent 224 2>/dev/null || true
+  sleep 1
+  "$ADB" shell wm dismiss-keyguard 2>/dev/null || true
+  "$ADB" shell input swipe 960 900 960 300 250 2>/dev/null || true
+  sleep 2
 }
 
 boot_avd tab tab
@@ -80,13 +94,17 @@ if [ "$B" != "1" ]; then
 fi
 "$ADB" shell getenforce >> "$LOG" 2>&1 || true
 provision
+wake
 sleep 45
 dismiss_anr
+wake
 "$ADB" shell input keyevent 3; sleep 5; shot 01-home
 seed_wallpaper
 provision
+wake
 sleep 30
 dismiss_anr
+wake
 "$ADB" shell input keyevent 3; sleep 5; shot 01b-home-wallpaper
 "$ADB" shell input swipe 960 900 960 200 300; sleep 3; shot 02-drawer
 "$ADB" shell input keyevent 4
@@ -105,10 +123,11 @@ case "$SETCODE" in
 esac
 for dpkg in com.sec.android.app.launcher com.android.settings; do
   echo "PERMS $dpkg:" >> "$LOG"
-  "$ADB" shell dumpsys package "$dpkg" 2>/dev/null | grep -A40 'grantedPermissions' | grep -E 'ROLE|INTERACT|KEYGUARD|WRITE_SECURE|MANAGE_' >> "$LOG" || true
+  "$ADB" shell dumpsys package "$dpkg" 2>/dev/null | grep -E 'android.permission.(MANAGE_ROLE_HOLDERS|GET_ROLE_HOLDERS|INTERACT_ACROSS_USERS|ACCESS_KEYGUARD_SECURE_STORAGE)' >> "$LOG" || true
 done
 "$ADB" shell am force-stop com.android.settings 2>/dev/null
 "$ADB" logcat -c 2>/dev/null
+wake
 "$ADB" shell am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 6
 dismiss_anr
 shot 04-settings
@@ -137,6 +156,7 @@ for pkg in $APPS; do
   done
   "$ADB" shell am force-stop "$pkg" 2>/dev/null
   "$ADB" logcat -c 2>/dev/null
+  wake
   "$ADB" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   sleep 8
   dismiss_anr
@@ -151,6 +171,7 @@ for pkg in $APPS; do
 done
 
 # Desktop windowing (DeX-style freeform): two apps windowed
+wake
 "$ADB" shell am start --windowingMode 5 -n com.sec.android.gallery3d/com.sec.android.gallery3d.app.GalleryActivity >/dev/null 2>&1 || "$ADB" shell monkey -p com.sec.android.gallery3d -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 sleep 4
 "$ADB" shell am start --windowingMode 5 -n com.sec.android.app.myfiles/com.sec.android.app.myfiles.common.ui.MainActivity >/dev/null 2>&1 || "$ADB" shell monkey -p com.sec.android.app.myfiles -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
@@ -169,10 +190,13 @@ sleep 5
 boot_avd tabtablet tabtablet
 if [ "$B" = "1" ]; then
   provision
+  wake
   seed_wallpaper
   provision
+  wake
   sleep 20
   dismiss_anr
+  wake
   "$ADB" shell input keyevent 3; sleep 5; shot 95-tablet-home
   "$ADB" shell input swipe 1280 1400 1280 300 300; sleep 3; shot 96-tablet-drawer
 fi
