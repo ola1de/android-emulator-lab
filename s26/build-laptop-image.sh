@@ -144,6 +144,12 @@ PERMS_MAP = {
  'com.sec.android.app.launcher': 'android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
  'com.sec.android.sdhms': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL',
 }
+# Components whose android:permission must be stripped so other grafted
+# apps can bind them (MDEService's signature permission denied the
+# testkey-signed Settings in run52).
+SVC_MAP = {
+ 'com.samsung.android.smartsuggestions': 'MDEService',
+}
 def samsung_ns(su):
     return su.startswith('com.samsung.') or su.startswith('com.sec.') or su in SAFE
 for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk')):
@@ -151,14 +157,15 @@ for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.ap
     pkgname = os.path.basename(os.path.dirname(apk)) if os.path.dirname(apk) != 'assets/apks' else base
     if os.path.exists(f'patched/{pkgname}.apk'): continue
     su = shared_user(apk)
-    if (su and not samsung_ns(su)) or pkgname in PERMS_MAP:
-        print(f'{pkgname}|{apk}|{su or "-"}|{PERMS_MAP.get(pkgname, "")}')
+    if (su and not samsung_ns(su)) or pkgname in PERMS_MAP or pkgname in SVC_MAP:
+        print(f'{pkgname}|{apk}|{su or "-"}|{PERMS_MAP.get(pkgname, "")}|{SVC_MAP.get(pkgname, "")}')
 PY
-  while IFS='|' read -r pkg apk su perms; do
+  while IFS='|' read -r pkg apk su perms svc; do
     [ -n "$pkg" ] || continue
     echo "auto-patch: $pkg ($su) <- $apk"
     EXTRA=""
     if [ -n "$perms" ]; then EXTRA="--add-perms $perms"; fi
+    if [ -n "$svc" ]; then EXTRA="$EXTRA --strip-service-permission $svc"; fi
     PATCH_ZIPALIGN=$BT/zipalign PATCH_APKSIGNER=$BT/apksigner python3 tools/patch_apk.py "$apk" "patched/$pkg.apk" $EXTRA || echo "auto-patch FAILED: $pkg"
   done < /tmp/needs-patch.txt
 else
@@ -241,12 +248,17 @@ open('/tmp/shareduser-skip.txt','w').write('\n'.join(sorted(set(skip))) + '\n')
 print('sharedUser skip list:', sorted(set(skip)))
 PY
 SKIP_PKGS=$(cat /tmp/shareduser-skip.txt 2>/dev/null | tr '\n' ' ')
+# Excluded entirely: setup wizard grabs HOME and crash-loops (runs 51/52);
+# imsservice NCDFEs on the absent RCS HistoryLog jar; sve service create
+# fails. All three only pollute frames and burn CPU on the emulator.
+EXCLUDE_PKGS="com.sec.android.app.SecSetupWizard com.sec.imsservice com.sec.sve"
 for apk in assets/apks/*.apk; do
   name=$(basename "$apk" .apk)
   # com.android.providers.calendar: Samsung build duplicates the stock
   # package name with a different cert + android.uid.calendar shared user
   # (run23-class fatal: shared-user signature mismatch). Stock provider stays.
   case "$name" in com.samsung.android.wallpaper.res|com.android.providers.calendar) continue;; esac
+  case " $EXCLUDE_PKGS " in *" $name "*) echo "excluded: $name"; continue;; esac
   case " $SKIP_PKGS " in *" $name "*) echo "skip sharedUser: $name"; continue;; esac
   # patched/<pkg>.apk: sharedUserId stripped + testkey re-signed variants for
   # Samsung packages whose shared user collides with stock platform-signed
@@ -258,6 +270,7 @@ done
 for d in assets/apks/*/; do
   [ -d "$d" ] || continue
   name=$(basename "$d")
+  case " $EXCLUDE_PKGS " in *" $name "*) echo "excluded: $name"; continue;; esac
   case " $SKIP_PKGS " in *" $name "*) echo "skip sharedUser: $name"; continue;; esac
   mkdirP "/priv-app/$name"
   if [ -f "patched/$name.apk" ]; then putP "patched/$name.apk" "/priv-app/$name/$name.apk"; echo "patched: $name"; continue; fi
