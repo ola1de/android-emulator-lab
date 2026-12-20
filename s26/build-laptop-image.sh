@@ -76,16 +76,84 @@ putP() { # src dest [ctx]
 mkdirP() { dbgP "mkdir $1"; dbgP "sif $1 mode 040755"; dbgP "ea_set -f $WORKABS/ctx/system_file $1 security.selinux"; }
 
 echo "== 3. Tab apps -> product/priv-app =="
-# Samsung Settings: generate the sharedUserId-stripped patched variant from
-# the harvested SecSettings (113MB - too large to commit; patch in-build).
+# Auto-patch: any harvested APK declaring a stock platform sharedUserId
+# (android.uid.*) would be skipped by the guard below; generate a
+# sharedUserId-stripped testkey variant in-build (SecSettings is 113MB -
+# too large to commit; ClockPack android.uid.systemui, run49 NOT_INSTALLED).
 mkdir -p patched
-if [ ! -f patched/com.android.settings.apk ] && [ -f assets/apks/com.android.settings/SecSettings.apk ]; then
-  BT=$(ls -d ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/*/ 2>/dev/null | tail -1)
-  if [ -n "$BT" ] && [ -f tools/patch_apk.py ]; then
-    PATCH_ZIPALIGN=$BT/zipalign PATCH_APKSIGNER=$BT/apksigner python3 tools/patch_apk.py assets/apks/com.android.settings/SecSettings.apk patched/com.android.settings.apk || echo "SecSettings patch FAILED"
-  else
-    echo "SecSettings patch skipped: build-tools or tools/patch_apk.py missing"
-  fi
+BT=$(ls -d ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/*/ 2>/dev/null | tail -1)
+if [ -n "$BT" ] && [ -f tools/patch_apk.py ]; then
+  python3 - <<'PY' > /tmp/needs-patch.txt
+import zipfile, glob, struct, os
+def axml_strings(data):
+    out=[]
+    if len(data)<8: return out
+    try:
+        ctype, hsize, size = struct.unpack_from('<HHI', data, 8)
+        if ctype != 0x0001: return out
+        scount, stylecount, flags, sstart, styles = struct.unpack_from('<IIIII', data, 16)
+        utf8 = bool(flags & 0x100)
+        offs = [struct.unpack_from('<I', data, 36+i*4)[0] for i in range(scount)]
+        base = 8 + sstart
+        for o in offs:
+            p = base + o
+            if utf8:
+                def rd(p):
+                    b=data[p]
+                    return (((b&0x7f)<<8)|data[p+1], p+2) if b & 0x80 else (b, p+1)
+                _, p = rd(p); ln, p = rd(p)
+                out.append(data[p:p+ln].decode('utf-8','replace'))
+            else:
+                ln = struct.unpack_from('<H', data, p)[0]; p+=2
+                if ln & 0x8000:
+                    ln = ((ln&0x7fff)<<16)|struct.unpack_from('<H', data, p)[0]; p+=2
+                out.append(data[p:p+ln*2].decode('utf-16-le','replace'))
+    except Exception:
+        pass
+    return out
+def shared_user(apk):
+    try:
+        z=zipfile.ZipFile(apk); data=z.read('AndroidManifest.xml')
+    except Exception:
+        return None
+    strs=axml_strings(data)
+    if 'sharedUserId' not in strs: return None
+    idx=strs.index('sharedUserId')
+    off=8
+    while off+8 <= len(data):
+        ctype, hsize, csize = struct.unpack_from('<HHI', data, off)
+        if csize<=0: break
+        if ctype==0x0102:
+            attrstart, attrsize, attrcount = struct.unpack_from('<HHH', data, off+24)
+            aoff = off + 16 + attrstart
+            for i in range(attrcount):
+                ns, name, raw, tsize, res0, dtype, val = struct.unpack_from('<IIiHBBI', data, aoff+i*attrsize)
+                if name==idx:
+                    if raw!=-1: return strs[raw]
+                    if dtype==0x03: return strs[val]
+                    return '(typed)'
+        off += csize
+    return None
+SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
+def samsung_ns(su):
+    return su.startswith('com.samsung.') or su.startswith('com.sec.') or su in SAFE
+for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk')):
+    base = os.path.basename(apk)[:-4]
+    pkgname = os.path.basename(os.path.dirname(apk)) if os.path.dirname(apk) != 'assets/apks' else base
+    if os.path.exists(f'patched/{pkgname}.apk'): continue
+    su = shared_user(apk)
+    if su and not samsung_ns(su):
+        print(f'{pkgname}|{apk}|{su}')
+PY
+  while IFS='|' read -r pkg apk su; do
+    [ -n "$pkg" ] || continue
+    echo "auto-patch: $pkg ($su) <- $apk"
+    EXTRA=""
+    if [ "$pkg" = "com.android.settings" ]; then EXTRA="--add-perms android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE"; fi
+    PATCH_ZIPALIGN=$BT/zipalign PATCH_APKSIGNER=$BT/apksigner python3 tools/patch_apk.py "$apk" "patched/$pkg.apk" $EXTRA || echo "auto-patch FAILED: $pkg"
+  done < /tmp/needs-patch.txt
+else
+  echo "auto-patch skipped: build-tools or tools/patch_apk.py missing"
 fi
 # sharedUserId guard: Samsung packages declaring stock platform shared users
 # (android.uid.system/shared/calendar/...) with Samsung certs fatal at boot
@@ -267,6 +335,14 @@ echo "== 7. Samsung framework graft (system) =="
 if [ -f filtered/samsung-framework.jar ]; then
   cp filtered/samsung-framework.jar assets/framework/samsung-framework.jar
   echo "using pre-filtered samsung-framework.jar: $(sha256sum assets/framework/samsung-framework.jar)"
+fi
+# Hiddenapi: Samsung apps run in the app domain here, so blacklist/
+# greylist-max framework members fail linking (run49: DeviceStateManager
+# <init> killed One UI Home). Flip every Samsung jar's flags to whitelist.
+if [ -f tools/dex_unhide.py ]; then
+  for j in assets/framework/*.jar; do
+    python3 tools/dex_unhide.py "$j" "$j.unhidden" && mv "$j.unhidden" "$j"
+  done
 fi
 python3 - "$SYSIMG" "$WORK" <<'PYEOF'
 import subprocess, zipfile, struct, sys, os
