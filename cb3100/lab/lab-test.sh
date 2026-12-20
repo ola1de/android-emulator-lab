@@ -716,8 +716,17 @@ wait_android() { # $1 profile
         # adbd may never see service.adb.tcp.port. Enable explicitly once
         # Android is up (lab images only; user images never run this).
         log "[$prof] Android boot_completed=1 via ssh; enabling adbd TCP 5555 in guest"
+        # VANILLA user build: adbd requires RSA auth. Pre-authorize the
+        # runner adb key inside the guest (lab only) before restarting adbd.
+        adb start-server >/dev/null 2>&1 || true
+        local pubkey_b64=""; [ -f "$HOME/.android/adbkey.pub" ] && pubkey_b64=$(base64 -w0 < "$HOME/.android/adbkey.pub")
+        if [ -n "$pubkey_b64" ]; then
+          ssh_sudo "waydroid shell -- sh -c 'mkdir -p /data/misc/adb; echo $pubkey_b64 | base64 -d > /data/misc/adb/adb_keys; chown 1000:2000 /data/misc/adb/adb_keys; chmod 640 /data/misc/adb/adb_keys'" >/dev/null 2>&1 || true
+        fi
         ssh_sudo "waydroid shell -- setprop service.adb.tcp.port 5555; waydroid shell -- stop adbd; waydroid shell -- start adbd" >/dev/null 2>&1 || true
+        adb disconnect >/dev/null 2>&1 || true
         ADBD_TCP_SET=1; sleep 4
+        log "[$prof] adb devices: $(adb devices 2>/dev/null | tail -n +2 | tr '\n' ';')"
       fi
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
@@ -739,7 +748,10 @@ wait_android() { # $1 profile
         echo "== android ps =="; ssh_sudo "waydroid shell -- ps -A 2>&1 | head -80"
         echo "== logcat tail =="; ssh_sudo "timeout 15 waydroid logcat 2>&1 | tail -200"
         echo "== focus window =="; ssh_sudo "waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5"
-        echo "== s26-session log =="; ssh_guest 'cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60'
+        echo "== HOME role =="; ssh_sudo "waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1; waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'"
+        echo "== crash logcat =="; ssh_sudo "timeout 15 waydroid logcat -b crash -d 2>&1 | tail -60"
+        echo "== provision log =="; ssh_sudo "cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40"
+        echo "== s26-session log =="; ssh_sudo "cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60"
         ssh_sudo "waydroid shell -- screencap -p /sdcard/cb3100-diag.png" >/dev/null 2>&1 || true
         ssh_guest 'sudo cat /var/lib/waydroid/data/media/0/cb3100-diag.png 2>/dev/null' > "$SHOTS/$prof-diag-android.png" 2>/dev/null || true
         [ -s "$SHOTS/$prof-diag-android.png" ] && echo "android screencap saved shots/$prof-diag-android.png" || echo "android screencap FAILED"
