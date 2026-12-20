@@ -665,6 +665,9 @@ fi
 LABCONS=""
 [ "$LABIMG" = "1" ] && LABCONS=" console=ttyS0,115200"
 BASEPARAMS="username=s26 hostname=tab-universal psi=1"
+# Private: cryptsetup askpass must use the text console, not plymouth,
+# so the unlock prompt is visible/typeable on console+serial.
+[ "$EDITION" = "private" ] && BASEPARAMS="$BASEPARAMS plymouth.enable=0"
 mkdir -p "$ROOTMNT/boot/grub"
 {
     printf '# Tab installed boot menu (written by tab-install: %s, Tab %s)\n' "$MODE" "$EDITION"
