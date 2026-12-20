@@ -387,6 +387,15 @@ for j in semcontextservice.jar semextendedformat.jar semmediatranscoder.jar semw
 done
 cp $SYS/etc/permissions/com.samsung*.xml $SYS/etc/permissions/privapp-permissions-com.samsung*.xml $SYS/etc/permissions/com.sec*.xml assets/permissions/ 2>/dev/null || true
 cp $SYS/etc/floating_feature.xml assets/floating_feature.xml
+# Camera feature data (Samsung Camera FeatureLoader reads /system/cameradata)
+if [ -d "$SYS/cameradata" ]; then
+  mkdir -p assets/cameradata
+  cp -r "$SYS/cameradata/." assets/cameradata/ 2>/dev/null || true
+  echo "cameradata files: $(find assets/cameradata -type f | wc -l)"
+  find assets/cameradata -type f | head -20
+else
+  echo "cameradata MISSING in Tab system tree"
+fi
 echo "-- build.prop model lines --"
 grep -rh "model=" fw/tree --include=build.prop 2>/dev/null | sort -u | head -20 || true
 : > assets/identity.txt
