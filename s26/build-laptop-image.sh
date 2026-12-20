@@ -135,6 +135,15 @@ def shared_user(apk):
         off += csize
     return None
 SAFE = {'android.uid.bixby.client','android.uid.honeyboard'}
+# Packages needing extra privileged permissions inserted (privapp allowlist
+# then grants them). RoleManager.getRoleHoldersAsUser SecurityException
+# killed Settings + launcher (runs 49/51); RoleManager lives in an APEX jar
+# and cannot be patched, so grant GET_ROLE_HOLDERS instead.
+PERMS_MAP = {
+ 'com.android.settings': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE,android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
+ 'com.sec.android.app.launcher': 'android.permission.GET_ROLE_HOLDERS,android.permission.MANAGE_ROLE_HOLDERS',
+ 'com.sec.android.sdhms': 'android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL',
+}
 def samsung_ns(su):
     return su.startswith('com.samsung.') or su.startswith('com.sec.') or su in SAFE
 for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.apk')):
@@ -142,14 +151,14 @@ for apk in sorted(glob.glob('assets/apks/*.apk') + glob.glob('assets/apks/*/*.ap
     pkgname = os.path.basename(os.path.dirname(apk)) if os.path.dirname(apk) != 'assets/apks' else base
     if os.path.exists(f'patched/{pkgname}.apk'): continue
     su = shared_user(apk)
-    if su and not samsung_ns(su):
-        print(f'{pkgname}|{apk}|{su}')
+    if (su and not samsung_ns(su)) or pkgname in PERMS_MAP:
+        print(f'{pkgname}|{apk}|{su or "-"}|{PERMS_MAP.get(pkgname, "")}')
 PY
-  while IFS='|' read -r pkg apk su; do
+  while IFS='|' read -r pkg apk su perms; do
     [ -n "$pkg" ] || continue
     echo "auto-patch: $pkg ($su) <- $apk"
     EXTRA=""
-    if [ "$pkg" = "com.android.settings" ]; then EXTRA="--add-perms android.permission.INTERACT_ACROSS_USERS,android.permission.INTERACT_ACROSS_USERS_FULL,android.permission.ACCESS_KEYGUARD_SECURE_STORAGE"; fi
+    if [ -n "$perms" ]; then EXTRA="--add-perms $perms"; fi
     PATCH_ZIPALIGN=$BT/zipalign PATCH_APKSIGNER=$BT/apksigner python3 tools/patch_apk.py "$apk" "patched/$pkg.apk" $EXTRA || echo "auto-patch FAILED: $pkg"
   done < /tmp/needs-patch.txt
 else
