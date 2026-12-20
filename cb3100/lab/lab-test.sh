@@ -715,41 +715,119 @@ collect_linux() { # $1 profile — inventory, live-mode + label evidence, pc-pro
   return 0
 }
 
+# Run a shell script on the guest as root via a base64 hand-off. Compound
+# `sudo -n cmd1; cmd2` strings only sudo the FIRST command (the rest run
+# as the lab user and fail: "Action shell needs root access"), and nested
+# waydroid-shell quoting through ssh is fragile; a decoded script file
+# avoids both. Scripts must end with exit 0 and echo per-step rc values.
+run_guest_script() { # $1 name, $2 script text
+  local name="$1" script="$2" b64
+  b64=$(printf %s "$script" | base64 -w0)
+  ssh_sudo "sh -c 'echo $b64 | base64 -d > /tmp/$name && sh /tmp/$name'"
+  echo "guest-script $name rc=$?" >>"$MAIN_LOG"
+}
+
+# Pre-authorize the runner adb key inside the guest and restart adbd on
+# TCP 5555. The /data host path is discovered from the LXC config at
+# runtime and the key is written to every candidate path with explicit
+# ls -ln evidence (no silent || true on the ls). Ownership is mapped from
+# the host uid of /data/system (container system=1000, shell=2000, so
+# shell gid = system host uid + 1000); mode 640 system:shell is what
+# adbd expects for /data/misc/adb/adb_keys.
+adb_preauthorize() { # $1 profile
+  local prof="$1"
+  adb start-server >/dev/null 2>&1 || true
+  local pubkey_b64=""; [ -f "$HOME/.android/adbkey.pub" ] && pubkey_b64=$(base64 -w0 < "$HOME/.android/adbkey.pub")
+  if [ -z "$pubkey_b64" ]; then log "[$prof] no runner adb pubkey at $HOME/.android/adbkey.pub"; return 1; fi
+  local script
+  script=$(cat <<'GUESTEOF'
+#!/bin/sh
+set +e
+echo "== adb preauth: discovery =="
+ls -ld /var/lib/waydroid/data /var/lib/waydroid/data/misc /var/lib/waydroid/data/misc/adb 2>&1
+echo "-- lxc config mount/data lines --"
+grep -nE 'mount|data|overlay' /var/lib/waydroid/lxc/waydroid/config 2>&1 | head -60
+echo "-- lxc dir --"; ls -l /var/lib/waydroid/lxc/waydroid/ 2>&1
+echo "-- waydroid status --"; waydroid status 2>&1
+echo "-- find adb_keys / misc (host) --"
+find /var/lib/waydroid -maxdepth 5 -name adb_keys 2>/dev/null
+find /var/lib/waydroid -maxdepth 4 -type d -name misc 2>/dev/null
+CANDS="/var/lib/waydroid/data"
+extra=$(awk '$1=="lxc.mount.entry" && $4=="data" {print $3}' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null)
+for e in $extra; do case " $CANDS " in *" $e "*) ;; *) CANDS="$CANDS $e";; esac; done
+echo "candidate /data host paths: $CANDS"
+for d in $CANDS; do
+  echo "-- write key under $d"
+  mkdir -p "$d/misc/adb"; echo "mkdir rc=$?"
+  printf %s '__PUBKEY_B64__' | base64 -d > "$d/misc/adb/adb_keys"; echo "write rc=$?"
+  sysuid=$(stat -c %u "$d/system" 2>/dev/null)
+  echo "host uid of $d/system: ${sysuid:-unknown}"
+  if [ -n "$sysuid" ]; then shellgid=$((sysuid+1000)); chown "$sysuid:$shellgid" "$d/misc/adb/adb_keys"; echo "chown $sysuid:$shellgid rc=$?"; fi
+  chmod 640 "$d/misc/adb/adb_keys"; echo "chmod rc=$?"
+  ls -ln "$d/misc/adb/adb_keys"; echo "ls rc=$?"
+  ls -l "$d/misc/adb/" 2>&1
+done
+echo "== adb preauth: in-container verify =="
+waydroid shell -- ls -ln /data/misc/adb/adb_keys 2>&1; echo "container ls rc=$?"
+waydroid shell -- ls -ln /data/misc/adb/ 2>&1
+waydroid shell -- sh -c 'id; ls -ld /data /data/misc /data/misc/adb' 2>&1
+echo "== adb preauth: restart adbd on TCP 5555 =="
+waydroid shell -- setprop service.adb.tcp.port 5555 2>&1; echo "setprop rc=$?"
+waydroid shell -- setprop ctl.restart adbd 2>&1; echo "ctl.restart rc=$?"
+sleep 4
+waydroid shell -- getprop service.adb.tcp.port 2>&1
+waydroid shell -- getprop init.svc.adbd 2>&1
+echo "preauth DONE"; exit 0
+GUESTEOF
+)
+  script=${script//__PUBKEY_B64__/$pubkey_b64}
+  log "[$prof] adb preauthorize (key write + adbd restart) via guest script"
+  run_guest_script "cb3100-adb-preauth.sh" "$script" >>"$MAIN_LOG" 2>&1
+  adb kill-server >/dev/null 2>&1 || true; adb start-server >/dev/null 2>&1 || true
+  sleep 2
+  log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
+}
+
 wait_android() { # $1 profile
   local prof="$1"
   local tries=90
   # No kiosk evidence (ssh down + getty boot): Android session cannot be
   # up without a compositor; cap the wait so the matrix keeps moving.
   if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
+  # Preauth is PER PROFILE: each edition/profile boots a fresh /data, so
+  # a global "already set" flag would skip key authorization on PA.
+  local preauth_tries=0 adb_state=""
   for i in $(seq 1 $tries); do
     # NOTE: no direct adb connect to QEMU hostfwd 5555 — adb registers it
     # as emulator-5554/offline (nothing listens on guest :5555) and poisons
     # later connects. Tunnel to the container IP only.
     if ssh_up; then
       local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
-      if [ "$bc" = "1" ] && [ -z "${ADBD_TCP_SET:-}" ]; then
-        # adbd TCP: lab props in firstboot race the container auto-start, so
-        # adbd may never see service.adb.tcp.port. Enable explicitly once
-        # Android is up (lab images only; user images never run this).
-        log "[$prof] Android boot_completed=1 via ssh; enabling adbd TCP 5555 in guest"
-        # VANILLA user build: adbd requires RSA auth. Pre-authorize the
-        # runner adb key inside the guest (lab only) before restarting adbd.
-        adb start-server >/dev/null 2>&1 || true
-        local pubkey_b64=""; [ -f "$HOME/.android/adbkey.pub" ] && pubkey_b64=$(base64 -w0 < "$HOME/.android/adbkey.pub")
-        if [ -n "$pubkey_b64" ]; then
-          # Write via guest host path (nested waydroid-shell quoting broke
-          # the in-container form). /data/misc/adb == /var/lib/waydroid/data/misc/adb.
-          ssh_sudo "mkdir -p /var/lib/waydroid/data/misc/adb; echo $pubkey_b64 | base64 -d > /var/lib/waydroid/data/misc/adb/adb_keys; chmod 644 /var/lib/waydroid/data/misc/adb/adb_keys; ls -l /var/lib/waydroid/data/misc/adb/adb_keys" >>"$MAIN_LOG" 2>&1 || true
-        fi
-        ssh_sudo "waydroid shell -- setprop service.adb.tcp.port 5555; waydroid shell -- stop adbd; waydroid shell -- start adbd" >/dev/null 2>&1 || true
-        adb kill-server >/dev/null 2>&1 || true; adb start-server >/dev/null 2>&1 || true
-        ADBD_TCP_SET=1; sleep 4
-        log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
+      if [ "$bc" = "1" ] && [ "$preauth_tries" -lt 3 ] && { [ "$preauth_tries" -eq 0 ] || [ "$adb_state" = "unauthorized" ]; }; then
+        # adbd TCP: lab props in firstboot race the container auto-start,
+        # so adbd may never see service.adb.tcp.port. Enable explicitly
+        # once Android is up (lab images only; user images never run
+        # this). VANILLA user build: adbd requires RSA auth, so the
+        # runner key is pre-authorized first. An "unauthorized" adb
+        # state re-runs preauth (key rewrite + adbd restart), max 3.
+        log "[$prof] Android boot_completed=1 via ssh; adb preauth attempt $((preauth_tries+1)) (state=${adb_state:-none})"
+        adb_preauthorize "$prof"
+        preauth_tries=$((preauth_tries+1)); adb_state=""
       fi
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
         sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" 2>/dev/null || true
         sleep 2; adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+        adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
+        if [ $((i % 3)) -eq 0 ] || [ "$i" -le 3 ]; then
+          {
+            echo "[$prof] adb devices (try $i, state=${adb_state:-absent}):"
+            adb devices 2>&1
+            echo "[$prof] adb shell id (try $i):"
+            adb -s "127.0.0.1:5556" shell id 2>&1
+          } >>"$MAIN_LOG" 2>&1
+        fi
+        log "[$prof] adb state try $i: ${adb_state:-absent}"
         if adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
       fi
     fi
@@ -759,20 +837,57 @@ wait_android() { # $1 profile
     jsetp "$prof" waydroid_ok "0"; jsetp "$prof" live_container_started "0"
     log "[$prof] Waydroid adb never up — capturing Android diagnostics via ssh"
     if ssh_up; then
+      local diag_script
+      diag_script=$(cat <<'GUESTEOF'
+#!/bin/sh
+set +e
+echo "== waydroid status =="; waydroid status 2>&1
+echo "== sudo check =="; id; sudo -n id 2>&1
+echo "== boot_completed =="; waydroid shell -- getprop sys.boot_completed 2>&1
+echo "== BOOTCLASSPATH (getprop dalvik.vm.bootclasspath) =="; waydroid shell -- getprop dalvik.vm.bootclasspath 2>&1
+echo "== BOOTCLASSPATH (container /proc/1/environ) =="
+waydroid shell -- sh -c 'tr "\0" "\n" < /proc/1/environ' 2>&1 | grep -E 'BOOTCLASSPATH|DEX2OAT'
+echo "== BOOTCLASSPATH (host /proc of container init) =="
+cipid=$(lxc-info -n waydroid -pH 2>/dev/null); echo "container init pid: ${cipid:-unknown}"
+[ -n "$cipid" ] && tr '\0' '\n' < /proc/$cipid/environ 2>/dev/null | grep -E 'BOOTCLASSPATH|DEX2OAT'
+echo "== init.environ.rc (container) =="
+waydroid shell -- sh -c 'grep -E "BOOTCLASSPATH|DEX2OATBOOTCLASSPATH" /init.environ.rc /system/etc/init/hw/init.environ.rc 2>/dev/null' 2>&1
+echo "== init.environ.rc (host overlay) =="
+grep -E 'BOOTCLASSPATH|DEX2OATBOOTCLASSPATH' /var/lib/waydroid/overlay/init.environ.rc /var/lib/waydroid/overlay/system/etc/init/hw/init.environ.rc 2>&1
+echo "== sem-stub.jar (container + host overlay) =="
+waydroid shell -- ls -l /system/framework/sem-stub.jar 2>&1
+ls -l /var/lib/waydroid/overlay/system/framework/sem-stub.jar 2>&1
+echo "== android ps =="; waydroid shell -- ps -A 2>&1 | head -80
+echo "== logcat tail =="; timeout 15 waydroid logcat 2>&1 | tail -200
+echo "== focus window =="; waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5
+echo "== HOME role =="; waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1
+waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'
+echo "== crash logcat =="; waydroid shell -- logcat -b crash -d 2>&1 | tail -120
+echo "== adbd state =="
+waydroid shell -- getprop service.adb.tcp.port 2>&1
+waydroid shell -- getprop init.svc.adbd 2>&1
+waydroid shell -- ls -ln /data/misc/adb/ 2>&1; echo "container adb ls rc=$?"
+echo "== /data host path discovery =="
+ls -ld /var/lib/waydroid/data* 2>&1
+grep -nE 'mount|data|overlay' /var/lib/waydroid/lxc/waydroid/config 2>&1 | head -60
+ls -l /var/lib/waydroid/lxc/waydroid/ 2>&1
+find /var/lib/waydroid -maxdepth 5 -name adb_keys 2>/dev/null
+find /var/lib/waydroid -maxdepth 4 -type d -name misc 2>/dev/null
+ls -ln /var/lib/waydroid/data/misc/adb/ 2>&1; echo "host adb ls rc=$?"
+ls -ln /var/lib/waydroid/data/system 2>&1 | head -3
+echo "== provision log =="; cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40
+echo "== s26-session log =="; cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60
+echo "== screencap =="
+waydroid shell -- screencap -p /sdcard/cb3100-diag.png 2>&1; echo "screencap rc=$?"
+png=$(find /var/lib/waydroid -maxdepth 6 -name cb3100-diag.png 2>/dev/null | head -1)
+echo "host png path: ${png:-not-found}"
+[ -n "$png" ] && cp "$png" /tmp/cb3100-diag.png && ls -l /tmp/cb3100-diag.png
+echo "diag DONE"; exit 0
+GUESTEOF
+)
       {
-        echo "== waydroid status =="; ssh_guest 'waydroid status 2>&1'
-        echo "== sudo check =="; ssh_guest 'id; sudo -n id 2>&1'
-        echo "== boot_completed =="; ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>&1"
-        echo "== android ps =="; ssh_sudo "waydroid shell -- ps -A 2>&1 | head -80"
-        echo "== logcat tail =="; ssh_sudo "timeout 15 waydroid logcat 2>&1 | tail -200"
-        echo "== focus window =="; ssh_sudo "waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5"
-        echo "== HOME role =="; ssh_sudo "waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1; waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'"
-        echo "== crash logcat =="; ssh_sudo "waydroid shell -- logcat -b crash -d 2>&1 | tail -60"
-        echo "== adbd state =="; ssh_sudo "waydroid shell -- getprop service.adb.tcp.port; waydroid shell -- getprop init.svc.adbd; waydroid shell -- ls -l /data/misc/adb/ 2>&1"
-        echo "== provision log =="; ssh_sudo "cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40"
-        echo "== s26-session log =="; ssh_sudo "cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60"
-        ssh_sudo "waydroid shell -- screencap -p /sdcard/cb3100-diag.png" >/dev/null 2>&1 || true
-        ssh_guest 'sudo cat /var/lib/waydroid/data/media/0/cb3100-diag.png 2>/dev/null' > "$SHOTS/$prof-diag-android.png" 2>/dev/null || true
+        run_guest_script "cb3100-android-diag.sh" "$diag_script"
+        ssh_guest 'sudo cat /tmp/cb3100-diag.png 2>/dev/null' > "$SHOTS/$prof-diag-android.png" 2>/dev/null || true
         [ -s "$SHOTS/$prof-diag-android.png" ] && echo "android screencap saved shots/$prof-diag-android.png" || echo "android screencap FAILED"
         echo "== waydroid log tail =="; ssh_guest 'tail -120 /var/lib/waydroid/waydroid.log 2>&1'
         echo "== session log =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | grep -v '^STAGE' | tail -200"
@@ -790,7 +905,15 @@ wait_android() { # $1 profile
       echo "$p=$(adb_shell getprop $p | tr -d '\r')"
     done
     echo "== SurfaceFlinger GLES =="; adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL|renderer" | head -5
+    echo "== BOOTCLASSPATH (adb /proc/1/environ) =="; adb_shell "tr '\0' '\n' < /proc/1/environ" 2>/dev/null | grep -E 'BOOTCLASSPATH|DEX2OAT'
+    echo "== sem-stub.jar =="; adb_shell ls -l /system/framework/sem-stub.jar 2>&1
+    echo "== crash logcat (adb) =="; adb -s "$ADB_TARGET" logcat -b crash -d 2>/dev/null | tail -80
   } > "$LOGS/android-$prof.txt" 2>&1 || true
+  if adb_shell "tr '\0' '\n' < /proc/1/environ" 2>/dev/null | grep -q 'BOOTCLASSPATH.*sem-stub'; then
+    jsetp "$prof" bootclasspath_semstub "1"
+  else
+    jsetp "$prof" bootclasspath_semstub "0 (see logs/android-$prof.txt BOOTCLASSPATH section)"
+  fi
   jsetp "$prof" native_bridge "$(adb_shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
   jsetp "$prof" abilist "$(adb_shell getprop ro.product.cpu.abilist | tr -d '\r')"
   local egl_renderer; egl_renderer=$(adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL ES" | head -1 | tr -d '\r')
@@ -1523,7 +1646,7 @@ start_qemu_install() { # $1 prof $2 image(""=internal-only) $3 persist_img $4 ta
   jsetp "$prof" edition "$CURRENT_EDITION"
   jsetp "$prof" hw "ram=4096MB smp=2 cpu=host gpu=virtio-gpu-pci display=1366x768 dmi=Dell Inc./Chromebook 3100 target=$target_img"
   jsetp "$prof" boot_device "$([ -n "$image" ] && echo usb-storage-stick+virtio-target || echo virtio-internal-only)"
-  T0=$(now_s); T_READY=0; T_ANDROID=0; ADBD_TCP_SET=""
+  T0=$(now_s); T_READY=0; T_ANDROID=0
   qemu-system-x86_64 "${args[@]}" >"$QEMU_LOG" 2>&1 &
   QEMU_PID=$!
   sleep 5
