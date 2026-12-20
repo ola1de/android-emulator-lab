@@ -710,7 +710,7 @@ wait_android() { # $1 profile
       ADB_TARGET="127.0.0.1:$ADB_PORT"; break
     fi
     if ssh_up; then
-      local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
+      local bc; bc=$(ssh_sudo "sudo -u s26 waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
       [ "$bc" = "1" ] && log "[$prof] Android boot_completed=1 via ssh (adb tunnel next)"
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
@@ -727,11 +727,12 @@ wait_android() { # $1 profile
     if ssh_up; then
       {
         echo "== waydroid status =="; ssh_guest 'waydroid status 2>&1'
-        echo "== boot_completed =="; ssh_guest 'waydroid shell getprop sys.boot_completed 2>&1'
-        echo "== android ps =="; ssh_guest 'waydroid shell ps -A 2>&1 | head -60'
-        echo "== logcat tail =="; ssh_guest 'waydroid shell logcat -d -t 400 2>&1 | tail -200'
+        echo "== sudo check =="; ssh_guest 'id; sudo -n id 2>&1'
+        echo "== boot_completed =="; ssh_sudo "sudo -u s26 waydroid shell -- getprop sys.boot_completed 2>&1"
+        echo "== android ps =="; ssh_sudo "sudo -u s26 waydroid shell -- ps -A 2>&1 | head -80"
+        echo "== logcat tail =="; ssh_sudo "sudo -u s26 timeout 15 waydroid logcat 2>&1 | tail -200"
         echo "== waydroid log tail =="; ssh_guest 'tail -120 /var/lib/waydroid/waydroid.log 2>&1'
-        echo "== session log =="; ssh_guest 'cat /run/user/1000/s26-session.log 2>&1 | tail -80'
+        echo "== session log =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | tail -150"
         echo "== dmesg tail =="; ssh_sudo "dmesg | tail -80"
       } > "$LOGS/android-diag-$prof.txt" 2>&1 || true
     fi
