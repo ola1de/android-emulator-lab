@@ -47,6 +47,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -89,26 +90,138 @@ def copy(src: Path, dst: Path):
     shutil.copy2(src, dst)
 
 
-def debugfs_cat(img: Path, path: str):
-    """Return file bytes from an ext4 image via debugfs, or None."""
+def img_fs_type(img: Path):
+    """Detect image filesystem from magic bytes: ext, erofs, sparse, unknown."""
     try:
-        r = subprocess.run(["debugfs", "-R", f"cat {path}", str(img)],
+        with open(img, "rb") as f:
+            head = f.read(2048)
+    except Exception:
+        return "unknown"
+    if len(head) >= 4 and head[0:4] == b"\x3a\xff\x26\xed":
+        return "sparse"
+    if len(head) >= 1028 and head[1024:1028] == b"\xe2\xe1\xf5\xe0":
+        return "erofs"
+    if len(head) >= 1082 and head[1080:1082] == b"\x53\xef":
+        return "ext"
+    return "unknown"
+
+
+class ImageReader:
+    """Read-only access to a system image: ext via debugfs, erofs via
+    fsck.erofs extraction or loop mount, sparse via simg2img, anything
+    else via loop mount. listdir/cat return None on failure; every
+    step is recorded in diag lines for the build log."""
+
+    def __init__(self, img: Path, diag):
+        self.img = img
+        self.diag = diag
+        self.fs = img_fs_type(img)
+        self.root = None      # extracted/mounted tree Path, when used
+        self.mounted = False
+        self.tmpdir = None
+        diag.append(f"environ: image {img} fs={self.fs} size={img.stat().st_size}")
+        if self.fs == "sparse":
+            self._unsparse()
+        if self.fs == "erofs":
+            self._open_erofs()
+        elif self.fs == "unknown":
+            self._open_mount()
+
+    def _unsparse(self):
+        simg2img = shutil.which("simg2img")
+        if not simg2img:
+            self.diag.append("environ: sparse image but simg2img missing")
+            return
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+        raw = self.tmpdir / "system.raw.img"
+        r = subprocess.run([simg2img, str(self.img), str(raw)],
+                           capture_output=True, text=True, timeout=600)
+        self.diag.append(f"environ: simg2img rc={r.returncode} {r.stderr.strip()[:200]}")
+        if r.returncode == 0 and raw.is_file():
+            self.img = raw
+            self.fs = img_fs_type(raw)
+            self.diag.append(f"environ: unsparsed fs={self.fs}")
+
+    def _open_erofs(self):
+        fsck = shutil.which("fsck.erofs")
+        if fsck:
+            self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+            out = self.tmpdir / "root"
+            r = subprocess.run([fsck, f"--extract={out}", str(self.img)],
+                               capture_output=True, text=True, timeout=900)
+            self.diag.append(f"environ: fsck.erofs extract rc={r.returncode} "
+                             f"{(r.stderr or r.stdout).strip()[:200]}")
+            if out.is_dir():
+                self.root = out
+                return
+        self._open_mount()
+
+    def _open_mount(self):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+        mnt = self.tmpdir / "mnt"
+        mnt.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["mount", "-o", "loop,ro", str(self.img), str(mnt)],
+                           capture_output=True, text=True, timeout=300)
+        self.diag.append(f"environ: loop mount rc={r.returncode} {r.stderr.strip()[:200]}")
+        if r.returncode == 0:
+            self.root = mnt
+            self.mounted = True
+
+    def listdir(self, path: str):
+        """Directory entry names, or None when unreadable."""
+        if self.fs == "ext" and self.root is None:
+            if shutil.which("debugfs") is None:
+                return None
+            try:
+                r = subprocess.run(["debugfs", "-R", f"ls -l {path}", str(self.img)],
+                                   capture_output=True, text=True, timeout=120)
+            except Exception as e:
+                self.diag.append(f"environ: debugfs ls {path}: {e}")
+                return None
+            out = (r.stdout or "") + (r.stderr or "")
+            if "File not found" in out or "Bad magic" in out or "Filesystem not opened" in out:
+                return None
+            names = []
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 9 and parts[0].isdigit():
+                    names.append(parts[-1])
+            return names
+        if self.root is not None:
+            d = self.root / path.lstrip("/")
+            try:
+                return sorted(p.name for p in d.iterdir())
+            except Exception:
+                return None
+        return None
+
+    def cat(self, path: str):
+        if self.fs == "ext" and self.root is None:
+            if shutil.which("debugfs") is None:
+                return None
+            try:
+                r = subprocess.run(["debugfs", "-R", f"cat {path}", str(self.img)],
+                                   capture_output=True, timeout=120)
+            except Exception as e:
+                self.diag.append(f"environ: debugfs cat {path}: {e}")
+                return None
+            return r.stdout if r.returncode == 0 and r.stdout else None
+        if self.root is not None:
+            f = self.root / path.lstrip("/")
+            try:
+                return f.read_bytes()
+            except Exception:
+                return None
+        return None
+
+    def close(self):
+        if self.mounted and self.root is not None:
+            subprocess.run(["umount", str(self.root)],
                            capture_output=True, timeout=120)
-    except Exception as e:
-        print(f"debugfs cat {path}: {e}", file=sys.stderr)
-        return None
-    if r.returncode != 0 or not r.stdout:
-        return None
-    return r.stdout
-
-
-def debugfs_ls(img: Path, path: str):
-    try:
-        r = subprocess.run(["debugfs", "-R", f"ls -l {path}", str(img)],
-                           capture_output=True, text=True, timeout=120)
-        return (r.stdout or "") + (r.stderr or "")
-    except Exception as e:
-        return f"debugfs ls {path}: {e}"
+            self.mounted = False
+        if self.tmpdir is not None:
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+            self.tmpdir = None
 
 
 def patch_environ(text: str):
@@ -133,14 +246,16 @@ def patch_environ(text: str):
 
 def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
     """Patch init.environ.rc from the system image into the overlay.
-    Returns (staged_descriptions, errors)."""
-    staged, errors = [], []
+    Returns (staged_descriptions, errors, diag_lines). Diag lines are
+    printed by the caller AFTER the STAGE/MISSING flood so they survive
+    the build workflow's tail-150 log window."""
+    staged, errors, diag = [], [], []
     img = None
     if system_img:
         img = Path(system_img)
         if not img.is_file():
             errors.append(f"--system-img not a file: {img}")
-            return staged, errors
+            return staged, errors, diag
     else:
         for cand in RUNTIME_SYSTEM_IMGS:
             if Path(cand).is_file():
@@ -151,50 +266,47 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
         if explicit:
             errors.append(msg)
         else:
-            print(f"note: {msg} (auto-search; build-time staging is primary)")
-        return staged, errors
-    if shutil.which("debugfs") is None:
-        msg = "debugfs (e2fsprogs) missing; cannot read init.environ.rc from system image"
-        if explicit:
-            errors.append(msg)
-        else:
-            print(f"note: {msg}")
-        return staged, errors
+            diag.append(f"note: {msg} (auto-search; build-time staging is primary)")
+        return staged, errors, diag
 
-    # Discover init.environ.rc by listing candidate directories (image
-    # layout varies). Diagnostics go to stdout: the build log tail is
-    # the evidence surface and stderr ordering hid them in run
-    # 50629403113.
-    print(f"environ: searching {img} for init.environ.rc")
-    found = {}  # image path -> patched text
-    for d in ENVIRON_SEARCH_DIRS:
-        listing = debugfs_ls(img, d or "/")
-        names = re.findall(r"init\.environ\.rc", listing)
-        print(f"environ: ls {d or '/'} -> {'init.environ.rc present' if names else 'no init.environ.rc'}")
-        if not names:
-            continue
-        cand = f"{d}/init.environ.rc"
-        raw = debugfs_cat(img, cand)
-        if raw is None:
-            print(f"environ: {cand} listed but cat failed")
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        patched, ok = patch_environ(text)
-        if not ok:
-            print(f"environ: {cand} present but has no BOOTCLASSPATH line; "
-                  f"first lines: {text.splitlines()[:5]}")
-            continue
-        found[cand] = patched
-        print(f"environ: {cand} found in {img}, BOOTCLASSPATH patched "
-              f"with {SEM_STUB_CP}")
-    if not found:
-        print(f"environ: image root listing:\n{debugfs_ls(img, '/')}")
-        print(f"environ: /etc/init/hw listing:\n{debugfs_ls(img, '/etc/init/hw')}")
-        print(f"environ: /system/etc/init/hw listing:\n"
-              f"{debugfs_ls(img, '/system/etc/init/hw')}")
-        errors.append(f"no patchable init.environ.rc in {img} "
-                      f"(searched {', '.join(d or '/' for d in ENVIRON_SEARCH_DIRS)})")
-        return staged, errors
+    reader = ImageReader(img, diag)
+    try:
+        diag.append(f"environ: searching {img} for init.environ.rc")
+        found = {}  # image path -> patched text
+        for d in ENVIRON_SEARCH_DIRS:
+            names = reader.listdir(d or "/")
+            if names is None:
+                diag.append(f"environ: ls {d or '/'} -> unreadable")
+                continue
+            diag.append(f"environ: ls {d or '/'} -> "
+                        f"{'init.environ.rc present' if 'init.environ.rc' in names else 'no init.environ.rc'}"
+                        f" ({len(names)} entries)")
+            if "init.environ.rc" not in names:
+                continue
+            cand = f"{d}/init.environ.rc"
+            raw = reader.cat(cand)
+            if raw is None:
+                diag.append(f"environ: {cand} listed but cat failed")
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            patched, ok = patch_environ(text)
+            if not ok:
+                diag.append(f"environ: {cand} present but has no BOOTCLASSPATH line; "
+                            f"first lines: {text.splitlines()[:5]}")
+                continue
+            found[cand] = patched
+            diag.append(f"environ: {cand} found in {img}, BOOTCLASSPATH patched "
+                        f"with {SEM_STUB_CP}")
+        if not found:
+            root_names = reader.listdir("/")
+            diag.append(f"environ: image root entries: {root_names}")
+            for d in ("/etc/init/hw", "/system/etc/init/hw", "/etc/init", "/system/etc/init"):
+                diag.append(f"environ: {d} entries: {reader.listdir(d)}")
+            errors.append(f"no patchable init.environ.rc in {img} fs={reader.fs} "
+                          f"(searched {', '.join(d or '/' for d in ENVIRON_SEARCH_DIRS)})")
+            return staged, errors, diag
+    finally:
+        reader.close()
 
     # Stage patched content at BOTH container mirror paths: which one
     # init reads depends on the image layout, and a patched copy at the
@@ -207,8 +319,8 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
             break
     if chosen is None:
         chosen = next(iter(found.values()))
-    print(f"environ: staging patched init.environ.rc to mirrors "
-          f"{ENVIRON_MIRRORS} (sources found: {sorted(found)})")
+    diag.append(f"environ: staging patched init.environ.rc to mirrors "
+                f"{ENVIRON_MIRRORS} (sources found: {sorted(found)})")
     for cand in ENVIRON_MIRRORS:
         dst = overlay / cand.lstrip("/")
         if not check:
@@ -219,7 +331,7 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
                 continue
         staged.append(f"file init.environ.rc -> {cand.lstrip('/')} "
                       f"(BOOTCLASSPATH + {SEM_STUB_CP})")
-    return staged, errors
+    return staged, errors, diag
 
 
 def main():
@@ -303,7 +415,7 @@ def main():
         staged_jar = overlay / "system" / "framework" / SEM_STUB_JAR
         if not staged_jar.exists():
             missing.append(f"sem-stub.jar not staged at {staged_jar}")
-    bc_staged, bc_errors = stage_bootclasspath(
+    bc_staged, bc_errors, bc_diag = stage_bootclasspath(
         overlay, args.system_img, explicit=bool(args.system_img),
         check=args.check)
     staged.extend(bc_staged)
@@ -313,6 +425,8 @@ def main():
         print(f"STAGE {s}")
     for m in missing:
         print(f"MISSING {m}")
+    for d in bc_diag:
+        print(d)
     print(f"staged={len(staged)} missing={len(missing)} check={args.check}")
     return 1 if missing else 0
 
