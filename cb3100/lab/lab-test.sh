@@ -767,16 +767,28 @@ for d in $CANDS; do
   ls -ln "$d/misc/adb/adb_keys"; echo "ls rc=$?"
   ls -l "$d/misc/adb/" 2>&1
 done
-echo "== adb preauth: in-container verify =="
-waydroid shell -- ls -ln /data/misc/adb/adb_keys 2>&1; echo "container ls rc=$?"
-waydroid shell -- ls -ln /data/misc/adb/ 2>&1
-waydroid shell -- sh -c 'id; ls -ld /data /data/misc /data/misc/adb' 2>&1
+echo "== adb preauth: in-container key write (primary) =="
+# Host-path writes missed: /var/lib/waydroid/data did not exist (the
+# container /data lives in the overlay upperdir). Write inside the
+# container where /data/misc/adb is unambiguous.
+waydroid shell -- sh -c 'mkdir -p /data/misc/adb; echo __PUBKEY_B64__ | base64 -d > /data/misc/adb/adb_keys; chown system:shell /data/misc/adb/adb_keys; chmod 640 /data/misc/adb/adb_keys; ls -ln /data/misc/adb/adb_keys; cat /data/misc/adb/adb_keys' 2>&1
+echo "container write rc=$?"
 echo "== adb preauth: restart adbd on TCP 5555 =="
 waydroid shell -- setprop service.adb.tcp.port 5555 2>&1; echo "setprop rc=$?"
 waydroid shell -- setprop ctl.restart adbd 2>&1; echo "ctl.restart rc=$?"
 sleep 4
 waydroid shell -- getprop service.adb.tcp.port 2>&1
 waydroid shell -- getprop init.svc.adbd 2>&1
+echo "== adb preauth: adbd listening probes =="
+waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
+waydroid shell -- sh -c 'ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp' 2>&1 | head -30
+wip=$(waydroid status 2>/dev/null | grep -i "IP address" | awk '{print $NF}')
+echo "container ip: ${wip:-unknown}"
+if [ -n "$wip" ]; then
+  (exec 3<>"/dev/tcp/$wip/5555") 2>/dev/null && echo "guest->container tcp 5555: OPEN" || echo "guest->container tcp 5555: CLOSED/REFUSED"
+  ping -c1 -W2 "$wip" 2>&1 | tail -2
+fi
+waydroid shell -- logcat -b main -d 2>&1 | grep -iE 'adbd|adb' | tail -20
 echo "preauth DONE"; exit 0
 GUESTEOF
 )
@@ -797,13 +809,14 @@ wait_android() { # $1 profile
   # Preauth is PER PROFILE: each edition/profile boots a fresh /data, so
   # a global "already set" flag would skip key authorization on PA.
   local preauth_tries=0 adb_state=""
+  pkill -f "5556:" 2>/dev/null || true
   for i in $(seq 1 $tries); do
     # NOTE: no direct adb connect to QEMU hostfwd 5555 — adb registers it
     # as emulator-5554/offline (nothing listens on guest :5555) and poisons
     # later connects. Tunnel to the container IP only.
     if ssh_up; then
       local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
-      if [ "$bc" = "1" ] && [ "$preauth_tries" -lt 3 ] && { [ "$preauth_tries" -eq 0 ] || [ "$adb_state" = "unauthorized" ]; }; then
+      if [ "$bc" = "1" ] && [ "$preauth_tries" -lt 3 ] && { [ "$preauth_tries" -eq 0 ] || [ "$adb_state" = "unauthorized" ] || [ "$adb_state" = "offline" ]; }; then
         # adbd TCP: lab props in firstboot race the container auto-start,
         # so adbd may never see service.adb.tcp.port. Enable explicitly
         # once Android is up (lab images only; user images never run
@@ -861,6 +874,21 @@ grep -E 'BOOTCLASSPATH|DEX2OATBOOTCLASSPATH' /var/lib/waydroid/overlay/init.envi
 echo "== sem-stub.jar (container + host overlay) =="
 waydroid shell -- ls -l /system/framework/sem-stub.jar 2>&1
 ls -l /var/lib/waydroid/overlay/system/framework/sem-stub.jar 2>&1
+echo "== ART boot image / class-load probes =="
+waydroid shell -- getenforce 2>&1
+waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/framework.jar 2>&1; ls -l /data/misc/apexdata/com.android.art/dalvik-cache/*/boot.art* /apex/com.android.art/javalib/boot.art* /data/dalvik-cache/*boot* 2>&1 | head -20' 2>&1
+waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
+waydroid shell -- sh -c 'app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
+waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin com.samsung.android.feature.SemCscFeature' 2>&1 | head -5
+waydroid shell -- logcat -b main,system -d 2>&1 | grep -iE 'odrefresh|odsign|boot image|dex2oat|sem-stub|bootclasspath|ClassLinker' | head -60
+echo "== adbd probes =="
+waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
+waydroid shell -- sh -c 'ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp' 2>&1 | head -30
+waydroid shell -- logcat -b main -d 2>&1 | grep -iE 'adbd' | tail -20
+echo "== lxc config + mountinfo =="
+cat /var/lib/waydroid/lxc/waydroid/config /var/lib/waydroid/lxc/waydroid/config_nodes /var/lib/waydroid/lxc/waydroid/config_session /var/lib/waydroid/waydroid.cfg 2>&1 | head -120
+cipid=$(lxc-info -n waydroid -pH 2>/dev/null); [ -n "$cipid" ] && grep -E ' /data |overlay|waydroid' /proc/$cipid/mountinfo 2>/dev/null | head -20
+ls -la /var/lib/waydroid/ 2>&1
 echo "== android ps =="; waydroid shell -- ps -A 2>&1 | head -80
 echo "== logcat tail =="; timeout 15 waydroid logcat 2>&1 | tail -200
 echo "== focus window =="; waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5
