@@ -63,9 +63,9 @@ on:
         type: string
         default: "COORDINATOR_SUPPLY_TAB_BUNDLE_SHA256"
       profile_matrix:
-        description: "a-only = per-edition Fleex boot + apps + offline; a-b = + reboot/wrong-pass + second-PC sim; full = + no-persistence, safe-graphics, fallback desktop, migration, fallthrough"
+        description: "a-only = per-edition Fleex boot + apps + offline; a-b = + reboot/wrong-pass + second-PC sim; full = + no-persistence, safe-graphics, fallback desktop, migration, fallthrough, PC-install (IR/ID/IP); install = PC-install profiles only (tab-install replace/dual-boot/Private + refusals)"
         type: choice
-        options: [a-only, a-b, full]
+        options: [a-only, a-b, full, install]
         default: full
       boot_via:
         description: "Boot device for the stick image (usb mirrors real stick boot)"
@@ -213,7 +213,7 @@ jobs:
     needs: build-image
     if: always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -233,7 +233,7 @@ jobs:
       - name: Install QEMU + lab tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk mtools dosfstools grub-efi-amd64-bin xvfb mesa-utils
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk parted mtools dosfstools grub-efi-amd64-bin xvfb mesa-utils
           qemu-system-x86_64 --version | head -1
           sudo modprobe vgem || echo "vgem modprobe failed"
           sudo chmod 666 /dev/dri/renderD128 2>/dev/null || true
@@ -403,8 +403,8 @@ jobs:
           echo "APK_DIR_RESOLVED=$APK_DIR_RESOLVED" >> "$GITHUB_ENV"
           echo "APP_LIST_RESOLVED=$APP_LIST_RESOLVED" >> "$GITHUB_ENV"
 
-      - name: Boot + test (Tab-Open first, then Tab-Private, then migration)
-        timeout-minutes: 110
+      - name: Boot + test (Tab-Open first, then Tab-Private, then migration, then PC-install)
+        timeout-minutes: 280
         env:
           MODE: ${{ inputs.mode }}
           PROFILE_MATRIX: ${{ inputs.profile_matrix }}
