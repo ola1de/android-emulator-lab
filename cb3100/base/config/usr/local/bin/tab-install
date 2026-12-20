@@ -264,7 +264,7 @@ FREE_START_B=0; FREE_END_B=0; FREE_SIZE_B=0
 if [ "$MODE" = "alongside" ]; then
     LABELTYPE=$(parted -m -s "$DISK" unit B print 2>/dev/null | awk -F: 'NR == 2 { print $6 }')
     # Largest free extent.
-    _free=$(parted -m -s "$DISK" unit B print free 2>/dev/null | awk -F: '$5 == "free" { s = $2; e = $3; z = $4; gsub(/B/, "", s); gsub(/B/, "", e); gsub(/B/, "", z); print z, s, e }' | sort -nr | head -1)
+    _free=$(parted -m -s "$DISK" unit B print free 2>/dev/null | awk -F: '$5 ~ /^free/ { s = $2; e = $3; z = $4; gsub(/B/, "", s); gsub(/B/, "", e); gsub(/B/, "", z); print z, s, e }' | sort -nr | head -1)
     if [ -n "$_free" ]; then
         FREE_SIZE_B=$(printf '%s' "$_free" | awk '{ print $1 }')
         FREE_START_B=$(printf '%s' "$_free" | awk '{ print $2 }')
@@ -410,7 +410,8 @@ if [ "$EDITION" = "private" ]; then
     fi
     chmod 600 "$KEYDIR/pass.key"
     # Recovery passphrase: 20 hex chars in 5 groups (80 bits).
-    _rec=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-20 | tr 'a-f' 'A-F' | sed 's/..../&-/g; s/-$//')
+    # Lowercase hex: typeable on any keyboard layout at the boot prompt.
+    _rec=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-20 | sed 's/..../&-/g; s/-$//')
     printf '%s' "$_rec" > "$KEYDIR/rec.key"
     chmod 600 "$KEYDIR/rec.key"
 fi
