@@ -711,7 +711,14 @@ wait_android() { # $1 profile
     fi
     if ssh_up; then
       local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
-      [ "$bc" = "1" ] && log "[$prof] Android boot_completed=1 via ssh (adb tunnel next)"
+      if [ "$bc" = "1" ] && [ -z "${ADBD_TCP_SET:-}" ]; then
+        # adbd TCP: lab props in firstboot race the container auto-start, so
+        # adbd may never see service.adb.tcp.port. Enable explicitly once
+        # Android is up (lab images only; user images never run this).
+        log "[$prof] Android boot_completed=1 via ssh; enabling adbd TCP 5555 in guest"
+        ssh_sudo "waydroid shell -- setprop service.adb.tcp.port 5555; waydroid shell -- stop adbd; waydroid shell -- start adbd" >/dev/null 2>&1 || true
+        ADBD_TCP_SET=1; sleep 4
+      fi
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
         sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" 2>/dev/null || true
@@ -731,6 +738,11 @@ wait_android() { # $1 profile
         echo "== boot_completed =="; ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>&1"
         echo "== android ps =="; ssh_sudo "waydroid shell -- ps -A 2>&1 | head -80"
         echo "== logcat tail =="; ssh_sudo "timeout 15 waydroid logcat 2>&1 | tail -200"
+        echo "== focus window =="; ssh_sudo "waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5"
+        echo "== s26-session log =="; ssh_guest 'cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60'
+        ssh_sudo "waydroid shell -- screencap -p /sdcard/cb3100-diag.png" >/dev/null 2>&1 || true
+        ssh_guest 'sudo cat /var/lib/waydroid/data/media/0/cb3100-diag.png 2>/dev/null' > "$SHOTS/$prof-diag-android.png" 2>/dev/null || true
+        [ -s "$SHOTS/$prof-diag-android.png" ] && echo "android screencap saved shots/$prof-diag-android.png" || echo "android screencap FAILED"
         echo "== waydroid log tail =="; ssh_guest 'tail -120 /var/lib/waydroid/waydroid.log 2>&1'
         echo "== session log =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | grep -v '^STAGE' | tail -200"
         echo "== dmesg tail =="; ssh_sudo "dmesg | tail -80"
@@ -1094,7 +1106,11 @@ offline_private_checks() {
   # Recovery slot: add lab recovery keyslot, prove it unlocks (host-side).
   # Mirrors real Private setup: recovery passphrase shown once, both verified.
   local rec_pass="lab-recovery-only"
-  if printf '%s' "$LUKS_PASS" | sudo cryptsetup luksAddKey --key-file - "$PERSIST_PRIVATE" <(printf '%s' "$rec_pass") >>"$MAIN_LOG" 2>&1; then
+  # Temp key files: process substitution fds are closed by sudo ("Failed
+  # to open key file" in run 50593458775).
+  local kdir; kdir=$(mktemp -d); chmod 700 "$kdir"
+  printf '%s' "$LUKS_PASS" > "$kdir/pass.key"; printf '%s' "$rec_pass" > "$kdir/rec.key"; chmod 600 "$kdir"/*.key
+  if sudo cryptsetup luksAddKey --key-file "$kdir/pass.key" "$PERSIST_PRIVATE" "$kdir/rec.key" >>"$MAIN_LOG" 2>&1; then
     if printf '%s' "$rec_pass" | sudo cryptsetup open --key-file - "$PERSIST_PRIVATE" cb3100rec >>"$MAIN_LOG" 2>&1; then
       sudo cryptsetup close cb3100rec >>"$MAIN_LOG" 2>&1 || true
       jsete tab_private recovery_slot_unlock "1 (second keyslot added + unlock verified host-side; real setup shows recovery passphrase once for offline storage)"
@@ -1104,6 +1120,7 @@ offline_private_checks() {
   else
     jsete tab_private recovery_slot_unlock "0-luksAddKey-failed (see log)"
   fi
+  shred -u "$kdir"/*.key 2>/dev/null; rmdir "$kdir" 2>/dev/null || true
 }
 
 offline_open_checks() {
