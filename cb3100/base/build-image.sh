@@ -258,6 +258,7 @@ check_mode() {
         grep -q 'cryptdevice=UUID=' "$installer" && log "tab-install cryptdevice OK" || { log "tab-install cryptdevice MISSING"; fail=1; }
         grep -q 'bootmgfw.efi' "$installer" && log "tab-install Windows chainloader OK" || { log "tab-install Windows chainloader MISSING"; fail=1; }
         grep -q 'grub-install' "$installer" && log "tab-install grub-install OK" || { log "tab-install grub-install MISSING"; fail=1; }
+        grep -q 'plymouth.enable=0' "$installer" && log "tab-install Private plymouth.enable=0 OK" || { log "tab-install Private plymouth.enable=0 MISSING"; fail=1; }
     fi
     local desk="${CONFIG_DIR}/usr/share/applications/tab-install.desktop"
     if [ -f "$desk" ] && grep -q 'tab-install' "$desk"; then log "tab-install desktop entry OK"; else log "tab-install desktop entry MISSING/WRONG"; fail=1; fi
