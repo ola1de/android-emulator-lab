@@ -61,6 +61,15 @@ ENVIRON_MIRRORS = ["/init.environ.rc", "/system/etc/init/hw/init.environ.rc"]
 # file is discovered by listing, not assumed.
 ENVIRON_SEARCH_DIRS = ["", "/system", "/etc/init/hw", "/system/etc/init/hw",
                        "/etc/init", "/system/etc/init"]
+# BOOTCLASSPATH may live in init.rc rather than init.environ.rc
+# (WayDroid-ATV A16: /init.environ.rc exists but carries no
+# BOOTCLASSPATH line — run 50630827444). Search these rc files for the
+# export and patch whichever carries it.
+RC_SEARCH_FILES = ["/init.environ.rc", "/init.rc",
+                   "/system/etc/init/hw/init.rc",
+                   "/system/etc/init/hw/init.environ.rc",
+                   "/etc/init/hw/init.environ.rc",
+                   "/etc/init/hw/init.rc"]
 RUNTIME_SYSTEM_IMGS = [
     "/var/lib/waydroid/images/system.img",
     "/etc/waydroid-extra/images/system.img",
@@ -230,13 +239,13 @@ def patch_environ(text: str):
     changed = False
     out_lines = []
     for line in text.splitlines():
-        m = re.match(r"^(\s*export\s+(?:BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)\s+)(\S+)\s*$", line)
+        m = re.match(r"^(\s*export\s+(?:BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)\s+)(\S+)(.*)$", line)
         if m:
             changed = True
             value = m.group(2)
             if SEM_STUB_CP not in value.split(":"):
                 value = value + ":" + SEM_STUB_CP
-            out_lines.append(m.group(1) + value)
+            out_lines.append(m.group(1) + value + m.group(3))
         else:
             out_lines.append(line)
     if not changed:
@@ -270,66 +279,58 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
         return staged, errors, diag
 
     reader = ImageReader(img, diag)
+    patched_files = {}  # container path -> patched text
     try:
-        diag.append(f"environ: searching {img} for init.environ.rc")
-        found = {}  # image path -> patched text
-        for d in ENVIRON_SEARCH_DIRS:
-            names = reader.listdir(d or "/")
-            if names is None:
-                diag.append(f"environ: ls {d or '/'} -> unreadable")
-                continue
-            diag.append(f"environ: ls {d or '/'} -> "
-                        f"{'init.environ.rc present' if 'init.environ.rc' in names else 'no init.environ.rc'}"
-                        f" ({len(names)} entries)")
-            if "init.environ.rc" not in names:
-                continue
-            cand = f"{d}/init.environ.rc"
+        diag.append(f"environ: searching {img} for BOOTCLASSPATH exports")
+        for cand in RC_SEARCH_FILES:
             raw = reader.cat(cand)
             if raw is None:
-                diag.append(f"environ: {cand} listed but cat failed")
+                diag.append(f"environ: {cand} absent/unreadable")
                 continue
             text = raw.decode("utf-8", errors="replace")
+            cp_lines = [ln.strip()[:300] for ln in text.splitlines()
+                        if "BOOTCLASSPATH" in ln]
+            diag.append(f"environ: {cand} present ({len(text.splitlines())} lines); "
+                        f"BOOTCLASSPATH lines: {cp_lines if cp_lines else 'none'}")
             patched, ok = patch_environ(text)
             if not ok:
-                diag.append(f"environ: {cand} present but has no BOOTCLASSPATH line; "
-                            f"first lines: {text.splitlines()[:5]}")
                 continue
-            found[cand] = patched
-            diag.append(f"environ: {cand} found in {img}, BOOTCLASSPATH patched "
-                        f"with {SEM_STUB_CP}")
-        if not found:
+            # Container path: bare-partition layout (/etc/...) maps under
+            # /system in the container rootfs.
+            cpath = ("/system" + cand) if cand.startswith("/etc/") else cand
+            patched_files[cpath] = patched
+            diag.append(f"environ: {cand} BOOTCLASSPATH patched with {SEM_STUB_CP} "
+                        f"-> container {cpath}")
+        if not patched_files:
             root_names = reader.listdir("/")
             diag.append(f"environ: image root entries: {root_names}")
             for d in ("/etc/init/hw", "/system/etc/init/hw", "/etc/init", "/system/etc/init"):
                 diag.append(f"environ: {d} entries: {reader.listdir(d)}")
-            errors.append(f"no patchable init.environ.rc in {img} fs={reader.fs} "
-                          f"(searched {', '.join(d or '/' for d in ENVIRON_SEARCH_DIRS)})")
+            errors.append(f"no BOOTCLASSPATH export found in {img} fs={reader.fs} "
+                          f"(searched {', '.join(RC_SEARCH_FILES)})")
             return staged, errors, diag
     finally:
         reader.close()
 
-    # Stage patched content at BOTH container mirror paths: which one
-    # init reads depends on the image layout, and a patched copy at the
-    # unused path is harmless. Prefer a source whose image path already
-    # matches a mirror; otherwise use the first found.
-    chosen = None
+    # Stage each patched rc at its container mirror path. When
+    # init.environ.rc itself was patched, also mirror it to the other
+    # environ path (which one init reads is image-dependent; a patched
+    # copy at the unused path is harmless).
+    targets = dict(patched_files)
     for cand in ENVIRON_MIRRORS:
-        if cand in found:
-            chosen = found[cand]
-            break
-    if chosen is None:
-        chosen = next(iter(found.values()))
-    diag.append(f"environ: staging patched init.environ.rc to mirrors "
-                f"{ENVIRON_MIRRORS} (sources found: {sorted(found)})")
-    for cand in ENVIRON_MIRRORS:
+        if cand in patched_files:
+            for mirror in ENVIRON_MIRRORS:
+                targets.setdefault(mirror, patched_files[cand])
+    diag.append(f"environ: staging patched rc files to {sorted(targets)}")
+    for cand in sorted(targets):
         dst = overlay / cand.lstrip("/")
         if not check:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(chosen)
+            dst.write_text(targets[cand])
             if SEM_STUB_CP not in dst.read_text():
                 errors.append(f"staged {dst} does not contain {SEM_STUB_CP}")
                 continue
-        staged.append(f"file init.environ.rc -> {cand.lstrip('/')} "
+        staged.append(f"file {cand.lstrip('/')} "
                       f"(BOOTCLASSPATH + {SEM_STUB_CP})")
     return staged, errors, diag
 
