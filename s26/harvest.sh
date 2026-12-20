@@ -273,6 +273,14 @@ if ls fw/csc/CSC_*.tar.md5 >/dev/null 2>&1; then
   sort -u assets/core-packages.txt -o assets/core-packages.txt
   for p in $WANT; do grep -qx "$p" assets/core-packages.txt || echo "core STILL MISSING $p"; done
   cat assets/core-packages.txt
+  # CSC feature files (SemCscFeature: Camera and others read these)
+  mkdir -p assets/csc-files
+  find fw/csctree -name "*.xml" 2>/dev/null | while IFS= read -r F; do
+    case "$F" in *csc*|*CSC*|*feature*|*customer*|*carrier*)
+      cp "$F" "assets/csc-files/$(basename "$F")" 2>/dev/null && echo "csc-file: $F" ;;
+    esac
+  done
+  ls assets/csc-files/ | head -30
 fi
 
 # S26 USERDATA fallback: Tab EUX AP/CSC trees lack several core apps
