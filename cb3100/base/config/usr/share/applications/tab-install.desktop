@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Tab to this PC
+Comment=Install Tab onto this computer's internal disk, replacing everything or alongside Windows
+Exec=foot -e sudo /usr/local/bin/tab-install
+Terminal=false
+Categories=System;
+Icon=drive-harddisk
