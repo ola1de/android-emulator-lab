@@ -120,7 +120,10 @@ fi  # NOTE_ONLY=0: init + overlay + props
 # on later boots.
 if waydroid session start >/dev/null 2>&1; then
     booted=0
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    # First boot (dexopt of the Tab app set) takes minutes on slow PCs;
+    # 60s was too short and provisioning silently deferred forever on
+    # single-boot lab profiles. Wait up to 10 minutes.
+    for i in $(seq 1 200); do
         if waydroid shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
             booted=1; break
         fi
