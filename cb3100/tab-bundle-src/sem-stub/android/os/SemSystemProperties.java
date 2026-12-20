@@ -168,4 +168,16 @@ public final class SemSystemProperties {
     public static String getCountryIso() {
         return get("ro.csc.countryiso_code", "");
     }
+
+    /** Samsung CSC sales code (crash-demanded: Contacts/HoneyBoard). */
+    public static String getSalesCode() {
+        String v = get("ro.csc.sales_code", "");
+        return v.length() > 0 ? v : get("persist.sys.sales_code", "");
+    }
+
+    /** Samsung CSC country code (crash-demanded: Calendar). */
+    public static String getCountryCode() {
+        String v = get("ro.csc.country_code", "");
+        return v.length() > 0 ? v : getCountryIso();
+    }
 }
