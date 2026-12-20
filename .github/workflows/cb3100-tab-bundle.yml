@@ -30,7 +30,30 @@ jobs:
           pip install -q pillow
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;37.0.0" >/dev/null
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" >/dev/null || true
           echo "AAPT2=$ANDROID_HOME/build-tools/37.0.0/aapt2" >> $GITHUB_ENV
+          echo "D8=$ANDROID_HOME/build-tools/37.0.0/d8" >> $GITHUB_ENV
+          javac -version
+      - name: Build sem-stub bootclasspath jar
+        run: |
+          set -euo pipefail
+          SRC=cb3100/tab-bundle-src/sem-stub
+          test -f "$SRC/android/os/SemSystemProperties.java"
+          test -f "$SRC/com/samsung/android/feature/SemCscFeature.java"
+          rm -rf /tmp/sem-stub-classes && mkdir -p /tmp/sem-stub-classes
+          find "$SRC" -name '*.java' > /tmp/sem-stub-sources.txt
+          cat /tmp/sem-stub-sources.txt
+          javac --release 8 -d /tmp/sem-stub-classes @/tmp/sem-stub-sources.txt
+          ANDROID_JAR=$(ls $ANDROID_HOME/platforms/*/android.jar 2>/dev/null | sort | tail -1 || true)
+          if [ -n "$ANDROID_JAR" ]; then LIBARG="--lib $ANDROID_JAR"; else LIBARG=""; fi
+          echo "d8 lib: ${ANDROID_JAR:-none}"
+          "$D8" --min-api 26 $LIBARG --output cb3100/tab-bundle-src/sem-stub.jar $(find /tmp/sem-stub-classes -name '*.class')
+          ls -l cb3100/tab-bundle-src/sem-stub.jar
+          unzip -l cb3100/tab-bundle-src/sem-stub.jar
+          DEXSTR=$(unzip -p cb3100/tab-bundle-src/sem-stub.jar classes.dex | strings)
+          echo "$DEXSTR" | grep -q 'SemSystemProperties' || { echo "sem-stub dex missing SemSystemProperties"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemCscFeature' || { echo "sem-stub dex missing SemCscFeature"; exit 1; }
+          echo "sem-stub.jar OK (bootclasspath stub dex verified)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
         with:
@@ -66,7 +89,7 @@ jobs:
           Reassemble: cat part-* > tab-bundle-v2.zip (list parts explicitly, exclude parts.sha256)
           Verify: sha256 = $SHA
           Per-part hashes: parts.sha256
-          Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
+          Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv + sem-stub.jar Samsung bootclasspath stub: SemSystemProperties/SemCscFeature/SemFloatingFeature), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
           Lab dispatch: tab_bundle_sha256 = $SHA
           EOF
           ls -lh parts/
