@@ -233,6 +233,8 @@ check_mode() {
         "usr/local/bin/s26-lab-luks-setup"
         "usr/local/bin/s26-mount-windows-ro"
         "usr/local/bin/s26-sof-runtime-pm"
+        "usr/local/bin/tab-install"
+        "usr/share/applications/tab-install.desktop"
         "usr/share/s26/tab.props"
         "usr/share/s26/notes/safe-graphics.txt"
         "usr/share/s26/notes/slow-stick.txt"
@@ -245,6 +247,21 @@ check_mode() {
     for f in "${required[@]}"; do
         if [ -f "${CONFIG_DIR}/${f}" ]; then log "config OK: ${f}"; else log "config MISSING: ${f}"; fail=1; fi
     done
+
+    # PC-installer contract: refusal guards + LUKS + boot entries must
+    # be present in tab-install; the desktop entry must launch it.
+    local installer="${CONFIG_DIR}/usr/local/bin/tab-install"
+    if [ -f "$installer" ]; then
+        grep -q 'REFUSED' "$installer" && log "tab-install refusals OK" || { log "tab-install REFUSED guard MISSING"; fail=1; }
+        grep -q 'OVERRIDE REMOVABLE' "$installer" && log "tab-install removable override OK" || { log "tab-install removable override MISSING"; fail=1; }
+        grep -q 'luksFormat' "$installer" && grep -q 'argon2id' "$installer" && log "tab-install LUKS2 argon2id OK" || { log "tab-install LUKS2 argon2id MISSING"; fail=1; }
+        grep -q 'cryptdevice=UUID=' "$installer" && log "tab-install cryptdevice OK" || { log "tab-install cryptdevice MISSING"; fail=1; }
+        grep -q 'bootmgfw.efi' "$installer" && log "tab-install Windows chainloader OK" || { log "tab-install Windows chainloader MISSING"; fail=1; }
+        grep -q 'grub-install' "$installer" && log "tab-install grub-install OK" || { log "tab-install grub-install MISSING"; fail=1; }
+    fi
+    local desk="${CONFIG_DIR}/usr/share/applications/tab-install.desktop"
+    if [ -f "$desk" ] && grep -q 'tab-install' "$desk"; then log "tab-install desktop entry OK"; else log "tab-install desktop entry MISSING/WRONG"; fail=1; fi
+    grep -q 's26-installer.list.chroot' "${BASH_SOURCE[0]}" && log "installer package list OK" || { log "installer package list MISSING"; fail=1; }
 
     # Shell scripts in config must parse (python scripts via py_compile)
     for s in "${CONFIG_DIR}"/usr/local/bin/*; do
@@ -304,7 +321,7 @@ check_mode() {
         fi
         # No-persistence entry: unlocks nothing, carries no persistence params.
         local fresh_line
-        fresh_line=$(grep -A1 'No-persistence' "$grub" | grep 'linux /live/vmlinuz' || true)
+        fresh_line=$(grep -A2 'No-persistence' "$grub" | grep 'linux /live/vmlinuz' || true)
         case "$fresh_line" in
             *persistence*) log "grub no-persistence entry carries persistence params: $fresh_line"; fail=1 ;;
             *s26.fresh=1*) log "grub no-persistence entry OK (fresh, unlocks nothing)" ;;
@@ -706,11 +723,28 @@ android-tools-adb
 keyd
 EOF
 
+    # PC-install option (tab-install): partitioning, filesystems, boot
+    # loaders and the squashfs unpacker must be IN the live rootfs
+    # (chroot list), not only in the binary-stage pool — the installer
+    # runs from the live session and installs GRUB onto the target.
+    # cryptsetup + cryptsetup-initramfs are already in s26-base.
+    cat > config/package-lists/s26-installer.list.chroot <<'EOF'
+parted
+grub-efi-amd64-bin
+grub-pc-bin
+efibootmgr
+dosfstools
+e2fsprogs
+squashfs-tools
+rsync
+EOF
+
     # Config overlay (mirrors target paths) ------------------------------
     mkdir -p config/includes.chroot
     cp -a "${CONFIG_DIR}/etc" config/includes.chroot/
     cp -a "${CONFIG_DIR}/usr" config/includes.chroot/
     chmod +x config/includes.chroot/usr/local/bin/s26-*
+    chmod +x config/includes.chroot/usr/local/bin/tab-*
     chmod +x config/includes.chroot/etc/skel/.config/labwc/autostart 2>/dev/null || true
     # Per-edition GRUB: only this edition's cfg enters the ISO, as
     # boot/grub/grub.cfg. The other edition's entries never ship here.
@@ -790,7 +824,7 @@ id s26 >/dev/null 2>&1 || useradd -m -s /bin/bash s26
 for g in video audio input render seat plugdev netdev bluetooth; do
     getent group "$g" >/dev/null && usermod -aG "$g" s26 || true
 done
-echo "s26 ALL=(ALL) NOPASSWD: /usr/bin/systemctl start waydroid-container.service, /usr/bin/waydroid, /usr/local/bin/s26-stage-overlay" > /etc/sudoers.d/s26
+echo "s26 ALL=(ALL) NOPASSWD: /usr/bin/systemctl start waydroid-container.service, /usr/bin/waydroid, /usr/local/bin/s26-stage-overlay, /usr/local/bin/tab-install" > /etc/sudoers.d/s26
 # greetd default_session runs as user 'greeter' (config.toml); without
 # it greetd exits instantly (lab run 50546524227: "configured default
 # session user 'greeter' not found" start-limit loop).
@@ -942,7 +976,7 @@ mkdir -p /usr/share/s26
   echo "editions=two ISOs from one core (Tab-Private.iso / Tab-Open.iso); one edition per stick; switch via backup->write->setup->restore"
   echo "samsung_layer=Galaxy Tab S12 Ultra SM-X946B firmware X946BXXS3AZL3 (One UI 9 / Android 17); S26 software is A56-only"
   echo "update_watch=Tab firmware builds X946BXXS* (SM-X946B); Muse-maintained weekly rebuild watch; Samsung OTA cannot reach Intel directly"
-  echo "dual_os=windows-internal-untouched; tab-usb-only"
+  echo "dual_os=usb-live-default; pc-install option via tab-install (replace whole disk, or alongside Windows reusing the ESP; NTFS never resized or written; alongside stops plainly when free space is under 10GB)"
   echo "note=WayDroid-ATV builds downloaded at build time from SourceForge; do not redistribute this ISO publicly."
 } > /usr/share/s26/build-manifest.txt
 EOF
