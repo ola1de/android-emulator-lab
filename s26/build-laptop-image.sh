@@ -291,6 +291,7 @@ if [ -f patched/com.android.settings.apk ]; then
     echo "stock SettingsGoogle removal attempted (system_ext)"
 # Google Digital Wellbeing crash-loops on the graft and its dialog pollutes
 # every frame; Samsung devices use Samsung's own wellbeing surfaces.
+debugfs -w -R "rm /priv-app/WellbeingPrebuilt/WellbeingPrebuilt.apk" "$PRODIMG" >/dev/null 2>&1 || true
 debugfs -w -R "rm /priv-app/Wellbeing/Wellbeing.apk" "$PRODIMG" >/dev/null 2>&1 || true
 debugfs -w -R "rm /app/Wellbeing/Wellbeing.apk" "$PRODIMG" >/dev/null 2>&1 || true
 echo "Wellbeing removal attempted (product)"
