@@ -779,6 +779,11 @@ waydroid shell -- setprop ctl.restart adbd 2>&1; echo "ctl.restart rc=$?"
 sleep 4
 waydroid shell -- getprop service.adb.tcp.port 2>&1
 waydroid shell -- getprop init.svc.adbd 2>&1
+echo "== adb preauth: open adbd tcp in container firewall =="
+# adbd listens on *:5555 and ping works, but guest TCP is refused:
+# netd INPUT policy rejects network adb unless framework enables it.
+# setprop bypasses AdbService, so add the accept rule directly.
+waydroid shell -- sh -c 'iptables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; ip6tables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; iptables -L INPUT -n --line-numbers 2>&1 | head -20' 2>&1
 echo "== adb preauth: adbd listening probes =="
 waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
 waydroid shell -- sh -c 'ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp' 2>&1 | head -30
@@ -876,7 +881,7 @@ waydroid shell -- ls -l /system/framework/sem-stub.jar 2>&1
 ls -l /var/lib/waydroid/overlay/system/framework/sem-stub.jar 2>&1
 echo "== ART boot image / class-load probes =="
 waydroid shell -- getenforce 2>&1
-waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/framework.jar 2>&1; ls -l /data/misc/apexdata/com.android.art/dalvik-cache/*/boot.art* /apex/com.android.art/javalib/boot.art* /data/dalvik-cache/*boot* 2>&1 | head -20' 2>&1
+waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/framework.jar 2>&1; ls -l /system/framework/framework.jar; find /system /apex -name boot.art 2>/dev/null | head; ls -la /data/misc/apexdata/com.android.art/dalvik-cache/ /data/misc/apexdata/com.android.art/dalvik-cache/x86_64/ 2>&1 | head -30; cat /data/misc/apexdata/com.android.art/dalvik-cache/cache-info.xml 2>&1 | head -c 2000; echo; iptables -L INPUT -n --line-numbers 2>&1 | head -20' 2>&1
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin com.samsung.android.feature.SemCscFeature' 2>&1 | head -5
