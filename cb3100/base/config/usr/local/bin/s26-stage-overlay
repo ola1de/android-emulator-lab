@@ -43,6 +43,9 @@ At image-build time build-image.sh calls this with --overlay pointing
 into the chroot tree so the overlay exists before first container start.
 """
 import argparse
+import io
+import re
+import zipfile
 import json
 import re
 import shutil
@@ -298,7 +301,7 @@ def pb_jar_paths(data: bytes):
     return paths
 
 
-def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
+def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, sem_stub_path=None):
     """Patch init.environ.rc from the system image into the overlay.
     Returns (staged_descriptions, errors, diag_lines). Diag lines are
     printed by the caller AFTER the STAGE/MISSING flood so they survive
@@ -374,6 +377,62 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
                     diag.append(f"environ: bootclasspath.pb patched "
                                 f"({len(raw)} -> {len(pb_patched)} bytes); jars now: {after}")
             break
+        # ART on this build loads bootclasspath classes only from the
+        # boot image: a standalone sem-stub.jar in BOOTCLASSPATH is
+        # ignored (proven run 50642333270: CLASSPATH probe loads the
+        # stub, bootclasspath-only probe ClassNotFound). Merge the stub
+        # dex into framework.jar as an extra dex entry and shadow
+        # framework.jar in the overlay; the changed framework.jar
+        # checksum also forces odrefresh to regenerate the boot image
+        # including the stub classes.
+        fw_merged = None
+        fw_desc = ""
+        stub_dex = None
+        if sem_stub_path and Path(sem_stub_path).is_file():
+            with zipfile.ZipFile(sem_stub_path) as z:
+                stub_dex = z.read("classes.dex")
+        else:
+            diag.append("framework merge: sem-stub.jar path unavailable")
+        fw_raw = None
+        for cand in ("/system/framework/framework.jar", "/framework/framework.jar"):
+            fw_raw = reader.cat(cand)
+            if fw_raw is not None:
+                diag.append(f"framework merge: {cand} present ({len(fw_raw)} bytes)")
+                break
+            diag.append(f"framework merge: {cand} absent/unreadable")
+        if fw_raw is not None and stub_dex is not None:
+            zin = zipfile.ZipFile(io.BytesIO(fw_raw))
+            dex_idx = []
+            for info in zin.infolist():
+                m = re.fullmatch(r"classes(\d*)\.dex", info.filename)
+                if m:
+                    dex_idx.append(int(m.group(1)) if m.group(1) else 1)
+            nxt = (max(dex_idx) + 1) if dex_idx else 1
+            new_name = "classes.dex" if nxt == 1 else f"classes{nxt}.dex"
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zout:
+                for info in zin.infolist():
+                    zi = zipfile.ZipInfo(info.filename, info.date_time)
+                    zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
+                    zi.create_system = info.create_system
+                    zout.writestr(zi, zin.read(info.filename))
+                zi = zipfile.ZipInfo(new_name)
+                zi.compress_type = zipfile.ZIP_STORED
+                zout.writestr(zi, stub_dex)
+            fw_merged = buf.getvalue()
+            with zipfile.ZipFile(io.BytesIO(fw_merged)) as z:
+                got = z.read(new_name)
+            if got != stub_dex or b"SemSystemProperties" not in got:
+                errors.append("framework.jar merge verification failed")
+                fw_merged = None
+            else:
+                fw_desc = (f"framework.jar + {new_name} "
+                           f"(dex {sorted(dex_idx)} -> +{nxt}, "
+                           f"{len(fw_raw)} -> {len(fw_merged)} bytes)")
+                diag.append(f"framework merge: {fw_desc}")
+        elif fw_raw is None:
+            errors.append("framework.jar not found in system image for sem-stub dex merge")
         if not patched_files and pb_patched is None:
             root_names = reader.listdir("/")
             diag.append(f"environ: image root entries: {root_names}")
@@ -414,6 +473,16 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
                 errors.append(f"staged {dst} does not carry {SEM_STUB_CP}")
         staged.append("file system/etc/classpaths/bootclasspath.pb "
                       f"(BOOTCLASSPATH + DEX2OATBOOTCLASSPATH {SEM_STUB_CP})")
+    if fw_merged is not None:
+        dst = overlay / "system" / "framework" / "framework.jar"
+        if not check:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(fw_merged)
+            with zipfile.ZipFile(dst) as z:
+                names = z.namelist()
+            if not any(n.startswith("classes") and n.endswith(".dex") for n in names):
+                errors.append(f"staged {dst} has no dex entries")
+        staged.append(f"file system/framework/framework.jar ({fw_desc})")
     return staged, errors, diag
 
 
@@ -500,7 +569,7 @@ def main():
             missing.append(f"sem-stub.jar not staged at {staged_jar}")
     bc_staged, bc_errors, bc_diag = stage_bootclasspath(
         overlay, args.system_img, explicit=bool(args.system_img),
-        check=args.check)
+        check=args.check, sem_stub_path=sem_stub)
     staged.extend(bc_staged)
     missing.extend(bc_errors)
 
