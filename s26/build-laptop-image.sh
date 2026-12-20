@@ -338,10 +338,14 @@ if [ -f filtered/samsung-framework.jar ]; then
 fi
 # Hiddenapi: Samsung apps run in the app domain here, so blacklist/
 # greylist-max framework members fail linking (run49: DeviceStateManager
-# <init> killed One UI Home). Flip every Samsung jar's flags to whitelist.
-if [ -f tools/dex_unhide.py ]; then
+# <init> killed One UI Home). Flip every Samsung jar's hiddenapi modifiers
+# to whitelist via baksmali/smali (byte-level flag rewriting corrupted the
+# section header — run50). samsung-framework.jar is pre-flipped locally.
+if [ -f tools/unhide_jar.py ] && [ -d tools/smali3 ]; then
+  JAVA_BIN=$(command -v java || echo "$ANDROID_HOME/../jre/bin/java")
   for j in assets/framework/*.jar; do
-    python3 tools/dex_unhide.py "$j" "$j.unhidden" && mv "$j.unhidden" "$j"
+    [ "$(basename "$j")" = "samsung-framework.jar" ] && continue
+    python3 tools/unhide_jar.py "$j" "$JAVA_BIN" tools/smali3 || echo "unhide FAILED for $j (continuing)"
   done
 fi
 python3 - "$SYSIMG" "$WORK" <<'PYEOF'
