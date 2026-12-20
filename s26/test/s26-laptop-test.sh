@@ -68,6 +68,9 @@ provision() {
   # Setup wizard grabs HOME on first boot and blocks the launcher (run51).
   "$ADB" shell pm disable com.sec.android.app.SecSetupWizard >/dev/null 2>&1 || true
   "$ADB" shell pm disable com.google.android.apps.wellbeing >/dev/null 2>&1 || true
+  for perm in android.permission.BLUETOOTH_CONNECT android.permission.BLUETOOTH_SCAN android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.NEARBY_WIFI_DEVICES android.permission.POST_NOTIFICATIONS android.permission.READ_PHONE_STATE android.permission.CALL_PHONE android.permission.READ_CONTACTS android.permission.CAMERA android.permission.RECORD_AUDIO; do
+    "$ADB" shell pm grant com.android.settings "$perm" >/dev/null 2>&1 || true
+  done
   "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity >> "$LOG" 2>&1 || true
   "$ADB" shell cmd role add-role-holder android.app.role.HOME com.sec.android.app.launcher 0 >> "$LOG" 2>&1 || true
   echo "HOME resolves to:" >> "$LOG"
