@@ -826,13 +826,13 @@ EOF
         [ -f "${ov}/system/framework/sem-stub.jar" ] \
             || die "sem-stub.jar not staged at ${ov}/system/framework/sem-stub.jar"
         local bc_ok=0 bc_f
-        for bc_f in "${ov}/init.environ.rc" "${ov}/system/etc/init/hw/init.environ.rc"; do
+        for bc_f in "${ov}/init.environ.rc" "${ov}/init.rc" "${ov}/system/etc/init/hw/init.environ.rc" "${ov}/system/etc/init/hw/init.rc"; do
             if [ -f "$bc_f" ] && grep -q 'BOOTCLASSPATH.*/system/framework/sem-stub.jar' "$bc_f"; then
                 log "bootclasspath OK: $bc_f carries sem-stub.jar"
                 bc_ok=1
             fi
         done
-        [ "$bc_ok" = "1" ] || die "no staged init.environ.rc carries sem-stub.jar on BOOTCLASSPATH"
+        [ "$bc_ok" = "1" ] || die "no staged rc file carries sem-stub.jar on BOOTCLASSPATH"
     else
         log "no Tab bundle; shipping without Tab apps"
     fi
