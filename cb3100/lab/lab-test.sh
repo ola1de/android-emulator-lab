@@ -337,7 +337,7 @@ make_shared_disk() {
 # QEMU per-profile boot machinery
 # ===========================================================================
 QEMU_PID=""; MON_SOCK=""; SER_SOCK=""; SERIAL_LOG=""; QEMU_LOG=""
-SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""
+SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""; GUEST_ADB_SERIAL=""
 T0=0; T_READY=0; T_ANDROID=0
 CURRENT_EDITION=""; CURRENT_IMAGE=""; EXPECTED_LABEL=""
 
@@ -391,9 +391,26 @@ ssh_guest() {
 }
 ssh_up() { ssh_guest true; }
 ssh_sudo() { ssh_guest "sudo -n $1" || ssh_guest "echo $SSH_PASS_USED | sudo -S $1"; }
-adb_shell() { adb -s "$ADB_TARGET" shell "$@" 2>/dev/null; }
+GUEST_ADB_SERIAL=""
+adb_shell() {
+  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "adb -s $GUEST_ADB_SERIAL shell $*" 2>/dev/null | tr -d '\r'
+  else adb -s "$ADB_TARGET" shell "$@" 2>/dev/null; fi
+}
+adb_logcat() {
+  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "adb -s $GUEST_ADB_SERIAL logcat $*" 2>/dev/null | tr -d '\r'
+  else adb -s "$ADB_TARGET" logcat "$@" 2>/dev/null; fi
+}
+adb_install() { # $1 runner-side apk path
+  if [ "$ADB_TARGET" = "guest" ]; then
+    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && timeout 300 ssh_sudo "adb -s $GUEST_ADB_SERIAL install -r -g /tmp/cb3100-install.apk"
+  else timeout 300 adb -s "$ADB_TARGET" install -r -g "$1"; fi
+}
 adb_screencap() {
-  adb -s "$ADB_TARGET" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
+  if [ "$ADB_TARGET" = "guest" ]; then
+    ssh_sudo "adb -s $GUEST_ADB_SERIAL shell screencap -p /sdcard/cb3100-shot.png >/dev/null 2>&1; adb -s $GUEST_ADB_SERIAL pull /sdcard/cb3100-shot.png /tmp/cb3100-shot.png >/dev/null 2>&1; cat /tmp/cb3100-shot.png" > "$SHOTS/$1.png" 2>/dev/null || true
+  else
+    adb -s "$ADB_TARGET" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
+  fi
   if [ -s "$SHOTS/$1.png" ]; then log "adb shot $1.png"; return 0; fi
   log "adb shot $1 failed; QEMU fallback"; qemu_screendump "$1-qemu-fallback"; return 1
 }
@@ -468,7 +485,7 @@ stop_qemu() { # clean shutdown: ssh poweroff -> ACPI -> quit -> kill
   if kill -0 "$QEMU_PID" 2>/dev/null; then monitor_cmd "quit"; sleep 3; fi
   kill -9 "$QEMU_PID" 2>/dev/null || true
   log "[$prof] QEMU stopped"
-  SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""
+  SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""; GUEST_ADB_SERIAL=""
   adb disconnect >/dev/null 2>&1 || true
 }
 
@@ -532,13 +549,20 @@ wait_linux() {
 luks_unlock() {
   local prof="$1" wrong_count="$2" pass="${3:-$LUKS_PASS}"
   local submit_t=0 method=""
-  log "[$prof] waiting for LUKS prompt (wrong_count=$wrong_count)"
-  for i in $(seq 1 30); do
+  log "[$prof] waiting for LUKS prompt (wrong_count=$wrong_count, up to 180s)"
+  for i in $(seq 1 45); do
     if serial_has "Failed to boot both|you need to load the kernel"; then log "[$prof] GRUB kernel error before LUKS prompt; aborting unlock"; jsetp "$prof" luks_prompt "grub-kernel-error"; jsetp "$prof" luks_unlock_ok "0-grub-kernel-error"; return 1; fi
     if serial_has "Enter passphrase|Please unlock|passphrase for|Unlocking|Cryptsetup|cryptsetup"; then method="serial-prompt-seen"; break; fi
     if serial_has "CB3100_READY"; then log "[$prof] ready without prompt?!"; jsetp "$prof" luks_prompt "absent-ready"; jsetp "$prof" luks_unlock_ok "0-no-prompt"; return 1; fi
     sleep 4
   done
+  if [ -z "$method" ]; then
+    log "[$prof] LUKS prompt NOT seen in 180s; dumping serial tail to diag"
+    jsetp "$prof" luks_prompt "not-seen-180s"; jsetp "$prof" luks_unlock_ok "0-prompt-not-seen"
+    qemu_screendump "$prof-00l-luks-prompt-missing"
+    tail -n 120 "$SERIAL_LOG" > "$LOGS/luks-fail-$prof.txt" 2>/dev/null || true
+    return 1
+  fi
   qemu_screendump "$prof-00l-luks-prompt"
   submit_pass() { # $1 pass $2 label
     log "[$prof] submitting passphrase ($2) via serial + sendkey fallback watch"
@@ -783,7 +807,7 @@ echo "== adb preauth: open adbd tcp in container firewall =="
 # adbd listens on *:5555 and ping works, but guest TCP is refused:
 # netd INPUT policy rejects network adb unless framework enables it.
 # setprop bypasses AdbService, so add the accept rule directly.
-waydroid shell -- sh -c 'iptables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; ip6tables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; iptables -L INPUT -n --line-numbers 2>&1 | head -20' 2>&1
+waydroid shell -- sh -c 'iptables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; iptables -I fw_INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; ip6tables -I INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; ip6tables -I fw_INPUT 1 -p tcp --dport 5555 -j ACCEPT 2>&1; echo "-- iptables INPUT --"; iptables -L INPUT -n --line-numbers 2>&1 | head -20; echo "-- iptables fw_INPUT --"; iptables -L fw_INPUT -n --line-numbers 2>&1 | head -20; echo "-- ip6tables INPUT --"; ip6tables -L INPUT -n --line-numbers 2>&1 | head -20; echo "-- ip6tables fw_INPUT --"; ip6tables -L fw_INPUT -n --line-numbers 2>&1 | head -20' 2>&1
 echo "== adb preauth: adbd listening probes =="
 waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
 waydroid shell -- sh -c 'ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp' 2>&1 | head -30
@@ -804,15 +828,68 @@ if [ -n "$wip6" ]; then
   case "$wip6" in fe80:*) t6="$wip6%waydroid0";; *) t6="$wip6";; esac
   bash -c "exec 3<>/dev/tcp/$t6/5555" 2>/dev/null && echo "guest->container tcp6 5555 ($t6): OPEN" || echo "guest->container tcp6 5555 ($t6): CLOSED/REFUSED"
 fi
+VSOCK_CID=$(python3 - <<'PYEOF' 2>/dev/null
+import socket, sys
+for cid in range(2,21):
+    try:
+        sk=socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); sk.settimeout(1)
+        sk.connect((cid,5555)); sk.close()
+        print(cid); sys.exit(0)
+    except Exception:
+        pass
+print("")
+PYEOF
+)
+echo "vsock adbd cid found: ${VSOCK_CID:-none}"
 python3 - <<'PYEOF' 2>&1
 import socket
-for cid in (2,3):
+for cid in range(2,21):
     try:
-        sk=socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); sk.settimeout(2)
+        sk=socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); sk.settimeout(1)
         sk.connect((cid,5555)); print(f"guest vsock cid={cid} port 5555: OPEN"); sk.close()
     except Exception as e:
         print(f"guest vsock cid={cid} port 5555: FAIL {e}")
 PYEOF
+if [ -n "$VSOCK_CID" ]; then
+  echo "$VSOCK_CID" > /tmp/cb3100-vsock-cid
+  echo "== adb preauth: vsock bridge guest:5555 -> vsock:$VSOCK_CID:5555 =="
+  pkill -f cb3100-vsock-bridge 2>/dev/null || true
+  if command -v socat >/dev/null 2>&1; then
+    nohup socat TCP-LISTEN:5555,fork,reuseaddr,bind=127.0.0.1 "VSOCK-CONNECT:$VSOCK_CID:5555" >/tmp/cb3100-vsock-bridge.log 2>&1 &
+    echo "socat bridge started pid $!"
+  else
+    cat > /tmp/cb3100-vsock-bridge.py <<'BRIDGEEOF'
+import socket, threading, sys
+CID=int(sys.argv[1])
+def pump(a,b):
+    try:
+        while True:
+            d=a.recv(65536)
+            if not d: break
+            b.sendall(d)
+    except Exception: pass
+    try: b.shutdown(socket.SHUT_RDWR)
+    except Exception: pass
+srv=socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1",5555)); srv.listen(16)
+print("bridge listening 127.0.0.1:5555 -> vsock:%d:5555"%CID, flush=True)
+while True:
+    c,_=srv.accept()
+    try:
+        v=socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); v.connect((CID,5555))
+    except Exception as e:
+        print("vsock connect fail", e, flush=True); c.close(); continue
+    threading.Thread(target=pump,args=(c,v),daemon=True).start()
+    threading.Thread(target=pump,args=(v,c),daemon=True).start()
+BRIDGEEOF
+    nohup python3 /tmp/cb3100-vsock-bridge.py "$VSOCK_CID" >/tmp/cb3100-vsock-bridge.log 2>&1 &
+    echo "python bridge started pid $!"
+  fi
+  sleep 2
+  bash -c "exec 3<>/dev/tcp/127.0.0.1/5555" 2>/dev/null && echo "guest bridge 127.0.0.1:5555: OPEN" || echo "guest bridge 127.0.0.1:5555: CLOSED"
+  cat /tmp/cb3100-vsock-bridge.log 2>/dev/null | head -5
+fi
 echo "== adb preauth: guest-side adb test =="
 if command -v adb >/dev/null 2>&1; then
   mkdir -p /root/.android
@@ -824,9 +901,13 @@ if command -v adb >/dev/null 2>&1; then
   adb kill-server >/dev/null 2>&1 || true
   timeout 15 adb connect "${wip:-192.168.240.112}:5555" 2>&1
   timeout 15 adb connect "vsock:2:5555" 2>&1
+  [ -n "${VSOCK_CID:-}" ] && [ "$VSOCK_CID" != "2" ] && timeout 15 adb connect "vsock:$VSOCK_CID:5555" 2>&1
+  timeout 15 adb connect "127.0.0.1:5555" 2>&1
   adb devices 2>&1
   timeout 15 adb -s "${wip:-192.168.240.112}:5555" shell id 2>&1
   timeout 15 adb -s "vsock:2:5555" shell id 2>&1
+  [ -n "${VSOCK_CID:-}" ] && timeout 15 adb -s "vsock:$VSOCK_CID:5555" shell id 2>&1
+  timeout 15 adb -s "127.0.0.1:5555" shell id 2>&1
 else
   echo "guest adb binary absent"
 fi
@@ -842,12 +923,12 @@ GUESTEOF
   log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
 }
 
-wait_android() { # $1 profile
+wait_android() { # $1 profile [$2 max tries]
   local prof="$1"
-  local tries=90
+  local tries="${2:-90}"
   # No kiosk evidence (ssh down + getty boot): Android session cannot be
   # up without a compositor; cap the wait so the matrix keeps moving.
-  if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
+  if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ] && [ "$tries" -gt 18 ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
   # Preauth is PER PROFILE: each edition/profile boots a fresh /data, so
   # a global "already set" flag would skip key authorization on PA.
   local preauth_tries=0 adb_state=""
@@ -887,11 +968,12 @@ wait_android() { # $1 profile
         if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ]; then
           # adbd may listen IPv6-only (ss shows *:5555, not 0.0.0.0:5555);
           # retry the tunnel over the container IPv6 address.
-          local wip6; wip6=$(ssh_guest 'waydroid shell -- ip -6 addr show eth0 scope global 2>/dev/null' | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+          local wip6; wip6=$(ssh_sudo "waydroid shell -- ip -6 addr show eth0 scope global" 2>/dev/null | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
           if [ -z "${wip6:-}" ]; then
-            wip6=$(ssh_guest 'waydroid shell -- ip -6 addr show eth0 scope link 2>/dev/null' | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+            wip6=$(ssh_sudo "waydroid shell -- ip -6 addr show eth0 scope link" 2>/dev/null | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
             [ -n "${wip6:-}" ] && wip6="$wip6%waydroid0"
           fi
+          case "${wip6:-}" in *[!0-9a-fA-F:%]*|"") wip6="" ;; esac
           if [ -n "${wip6:-}" ]; then
             log "[$prof] adb offline on IPv4; trying IPv6 tunnel to [$wip6]:5555 (try $i)"
             pkill -f "5556:" 2>/dev/null || true; sleep 1
@@ -901,7 +983,39 @@ wait_android() { # $1 profile
             log "[$prof] adb state after IPv6 tunnel (try $i): ${adb_state:-absent}"
           fi
         fi
+        if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ] && [ $((i % 3)) -eq 0 ]; then
+          # vsock bridge fallback: preauth bridged guest 127.0.0.1:5555
+          # to container vsock adbd; tunnel runner -> guest loopback.
+          log "[$prof] adb offline; trying vsock-bridge tunnel via guest 127.0.0.1:5555 (try $i)"
+          pkill -f "5556:" 2>/dev/null || true; sleep 1
+          adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true
+          sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes -fN -L "5556:127.0.0.1:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
+          sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no 5556 listener after bridge tunnel (try $i)" >>"$MAIN_LOG"
+          adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+          adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
+          log "[$prof] adb state after vsock-bridge tunnel (try $i): ${adb_state:-absent}"
+          { adb devices 2>&1; adb -s "127.0.0.1:5556" shell id 2>&1; } >>"$MAIN_LOG" 2>&1
+        fi
         if adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
+        if [ "$preauth_tries" -ge 1 ] && [ $((i % 3)) -eq 0 ] && [ "$adb_state" != "device" ]; then
+          # Guest-adb fallback: runner tunnel may be the broken hop while
+          # guest adb reaches adbd directly (tcp4/vsock proven OPEN).
+          local gdevs gid gserial
+          gdevs=$(ssh_sudo "adb devices" 2>/dev/null | tr -d '\r')
+          gserial=$(printf '%s\n' "$gdevs" | awk '$2=="device"{print $1; exit}')
+          if [ -n "${gserial:-}" ]; then
+            gid=$(ssh_sudo "adb -s $gserial shell id" 2>/dev/null | tr -d '\r' | head -1)
+            log "[$prof] guest-adb candidate $gserial shell id: ${gid:-empty} (try $i)"
+            if printf '%s' "$gid" | grep -q 'uid='; then
+              if ssh_sudo "adb -s $gserial shell getprop sys.boot_completed" 2>/dev/null | tr -d '\r' | grep -q 1; then
+                ADB_TARGET="guest"; GUEST_ADB_SERIAL="$gserial"
+                jsetp "$prof" adb_route "guest-adb ($gserial; runner tunnel offline, guest adb device + shell id proven)"
+                log "[$prof] guest-adb route proven: $gserial device, shell id ok"
+                break
+              fi
+            fi
+          fi
+        fi
       fi
     fi
     sleep 10
@@ -936,7 +1050,7 @@ waydroid shell -- ls -l /system/framework/sem-stub.jar 2>&1
 ls -l /var/lib/waydroid/overlay/system/framework/sem-stub.jar 2>&1
 echo "== ART boot image / class-load probes =="
 waydroid shell -- getenforce 2>&1
-waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/framework.jar 2>&1; ls -l /system/framework/framework.jar; find /system /apex -name boot.art 2>/dev/null | head; ls -la /data/misc/apexdata/com.android.art/dalvik-cache/ /data/misc/apexdata/com.android.art/dalvik-cache/x86_64/ 2>&1 | head -30; cat /data/misc/apexdata/com.android.art/dalvik-cache/cache-info.xml 2>&1 | head -c 2000; echo; iptables -L INPUT -n --line-numbers 2>&1 | head -20' 2>&1
+waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/framework.jar 2>&1; ls -l /system/framework/framework.jar; find /system /apex -name boot.art 2>/dev/null | head; ls -la /data/misc/apexdata/com.android.art/dalvik-cache/ /data/misc/apexdata/com.android.art/dalvik-cache/x86_64/ 2>&1 | head -30; cat /data/misc/apexdata/com.android.art/dalvik-cache/cache-info.xml 2>&1 | head -c 2000; echo; iptables -L INPUT -n --line-numbers 2>&1 | head -20; iptables -L fw_INPUT -n --line-numbers 2>&1 | head -20' 2>&1
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin com.samsung.android.feature.SemCscFeature' 2>&1 | head -5
@@ -989,6 +1103,8 @@ GUESTEOF
     qemu_screendump "$prof-02-waydroid-failed"; return 1
   fi
   T_ANDROID=$(now_s)
+  jsetp "$prof" adb_state "device"
+  jsetp "$prof" adb_shell_id "$(adb_shell id | head -1)"
   jsetp "$prof" waydroid_ok "1"; jsetp "$prof" live_container_started "1"
   jsetp "$prof" adb_target "$ADB_TARGET"; jsetpn "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   [ -n "$CURRENT_EDITION" ] && jset_timing "$CURRENT_EDITION" "$prof" boot_to_android_home_s "$(elapsed "$T0")"
@@ -1000,7 +1116,7 @@ GUESTEOF
     echo "== BOOTCLASSPATH (derive_classpath /data/system/environ/classpath) =="; adb_shell cat /data/system/environ/classpath 2>&1
     echo "== BOOTCLASSPATH (zygote environ) =="; adb_shell "for p in \$(pidof zygote64 zygote); do tr '\0' '\n' < /proc/\$p/environ | grep -E 'BOOTCLASSPATH|DEX2OAT'; done" 2>/dev/null
     echo "== sem-stub.jar =="; adb_shell ls -l /system/framework/sem-stub.jar 2>&1
-    echo "== crash logcat (adb) =="; adb -s "$ADB_TARGET" logcat -b crash -d 2>/dev/null | tail -80
+    echo "== crash logcat (adb) =="; adb_logcat -b crash -d | tail -80
   } > "$LOGS/android-$prof.txt" 2>&1 || true
   if adb_shell cat /data/system/environ/classpath 2>/dev/null | grep -q 'BOOTCLASSPATH.*sem-stub'; then
     jsetp "$prof" bootclasspath_semstub "1"
@@ -1119,7 +1235,7 @@ install_app() { # pkg apk -> echoes method
       log "  waydroid app install did not land $pkg; adb fallback"
     fi
   fi
-  timeout 300 adb -s "$ADB_TARGET" install -r -g "$apk" >>"$MAIN_LOG" 2>&1 && { echo "adb-install"; return 0; }
+  adb_install "$apk" >>"$MAIN_LOG" 2>&1 && { echo "adb-install"; return 0; }
   return 1
 }
 
@@ -1193,7 +1309,7 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     if [ -z "$verdict" ]; then
       local launch; launch=$(adb_shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
       adb_shell am force-stop "$pkg" >/dev/null 2>&1 || true
-      adb -s "$ADB_TARGET" logcat -c >/dev/null 2>&1 || true
+      adb_logcat -c >/dev/null 2>&1 || true
       local lt0; lt0=$(now_s)
       if printf '%s' "$launch" | grep -q '/'; then adb_shell am start -n "$launch" >>"$MAIN_LOG" 2>&1 || true
       else adb_shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >>"$MAIN_LOG" 2>&1 || true; fi
@@ -1206,7 +1322,7 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
       adb_screencap "$prof-$num-$pkg" || true
       launch_s=$(( $(now_s) - lt0 ))
       pid=$(adb_shell pidof "$pkg" | tr -d '\r')
-      adb -s "$ADB_TARGET" logcat -d > "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true
+      adb_logcat -d > "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true
       local fatal native
       fatal=$(grep -c "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
       native=$(grep -ciE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
@@ -1455,7 +1571,7 @@ run_open_suite() {
       dex_window_test OA
       checklist_aosp_probe OA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap OA-90-final-home || true
-      adb -s "$ADB_TARGET" logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-OA-full.txt" 2>/dev/null || true
+      adb_logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-OA-full.txt" 2>/dev/null || true
     else
       write_markers OA "$OPEN_TOKEN" "$OFFLINE_OPEN_TOKEN"; coexistence_checks OA
       jsetp OA apps "skipped-waydroid-down"
@@ -1496,7 +1612,7 @@ run_private_suite() {
       run_apps PA full
       dex_window_test PA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap PA-90-final-home || true
-      adb -s "$ADB_TARGET" logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-PA-full.txt" 2>/dev/null || true
+      adb_logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-PA-full.txt" 2>/dev/null || true
     else
       write_markers PA "$PRIV_TOKEN" "$OFFLINE_PRIV_TOKEN"
       jsetp PA apps "skipped-waydroid-down"
@@ -1752,7 +1868,7 @@ stop_qemu_hard() { # for boots with no Linux to power off (Windows stub)
   monitor_cmd "quit"; sleep 3
   kill -9 "$QEMU_PID" 2>/dev/null || true
   log "[$prof] QEMU stopped (hard quit)"
-  SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""
+  SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""; GUEST_ADB_SERIAL=""
   adb disconnect >/dev/null 2>&1 || true
 }
 
@@ -1825,18 +1941,28 @@ installed_evidence() { # $1 profile
   log "[$prof] installed evidence: logs/installed-$prof.txt"
 }
 
-write_install_marker() {
+write_install_marker_linux() { # $1 profile - via ssh immediately after Linux-ready (never gated on waydroid_ok)
   ssh_guest "echo $INSTALL_TOKEN > ~/tab-install-marker.txt" || true
-  [ -n "$ADB_TARGET" ] && adb_shell "echo $INSTALL_TOKEN > /sdcard/tab-install-marker.txt" >/dev/null 2>&1 || true
-  log "install markers written (linux home + android /sdcard)"
+  log "[$1] linux install marker written via ssh"
 }
-check_install_marker() { # $1 profile -> 0 if both markers present
-  local prof="$1" lm="" am=""
+write_install_marker_android() { # $1 profile - only when adb is up
+  [ -n "$ADB_TARGET" ] && adb_shell "echo $INSTALL_TOKEN > /sdcard/tab-install-marker.txt" >/dev/null 2>&1 || true
+  log "[$1] android install marker written via adb"
+}
+write_install_marker() { write_install_marker_linux "${1:-?}"; write_install_marker_android "${1:-?}"; }
+check_install_marker() { # $1 profile [$2 writer profile] -> 0 if linux marker present (+ android when writer adb was proven)
+  local prof="$1" writer="${2:-$1}" lm="" am=""
   lm=$(ssh_guest 'cat ~/tab-install-marker.txt 2>/dev/null' | tr -d '\r' | head -1)
   [ -n "$ADB_TARGET" ] && am=$(adb_shell 'cat /sdcard/tab-install-marker.txt 2>/dev/null' | tr -d '\r')
   jsetp "$prof" install_marker_linux "${lm:-absent}"; jsetp "$prof" install_marker_android "${am:-absent}"
-  log "[$prof] install markers linux=${lm:-absent} android=${am:-absent}"
-  [ "$lm" = "$INSTALL_TOKEN" ] && [ "$am" = "$INSTALL_TOKEN" ]
+  log "[$prof] install markers linux=${lm:-absent} android=${am:-absent} (writer=$writer)"
+  [ "$lm" = "$INSTALL_TOKEN" ] || return 1
+  if [ "$(vget "d['profiles'].get('$writer',{}).get('waydroid_ok','')")" = "1" ]; then
+    [ "$am" = "$INSTALL_TOKEN" ]
+  else
+    log "[$prof] writer $writer adb unproven; linux marker alone satisfies marker verdict"
+    return 0
+  fi
 }
 
 boot_live_install() { # $1 prof $2 edition(open|private) $3 target_img
@@ -1955,12 +2081,13 @@ run_install_ir() {
   # Installed boot 1: internal disk only.
   CURRENT_EDITION="tab_open"
   if boot_installed IR1 "$IR_IMG" 0 none; then
+    write_install_marker_linux IR1
     if wait_android IR1; then
       wait_provisioned IR1 1500 || true
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
       adb_screencap IR1-02-installed-home || true
       qemu_screendump IR1-02b-installed-kiosk
-      write_install_marker
+      write_install_marker_android IR1
       jset install replace_home "1 (shots/IR1-02-installed-home.png)"
     else
       jset install replace_home "0-waydroid-down"
@@ -1972,7 +2099,7 @@ run_install_ir() {
   # Installed boot 2: marker survival.
   if boot_installed IR2 "$IR_IMG" 0 none; then
     wait_android IR2 || true
-    if check_install_marker IR2; then jset install replace_marker_survives "1"; else jset install replace_marker_survives "0"; fi
+    if check_install_marker IR2 IR1; then jset install replace_marker_survives "1"; else jset install replace_marker_survives "0"; fi
     adb_screencap IR2-02-installed-home || true
   fi
   stop_qemu IR2
@@ -2110,6 +2237,16 @@ run_install_id() {
     jset install dualboot_home "0-boot-failed"
   fi
   stop_qemu ID1
+  # Windows-entry verdict from the installed boot's own grub.cfg dump
+  # (logs/installed-ID1.txt): the hostcheck grep ran before ID1 booted
+  # and missed the file at verdict time in run 50619052389.
+  if grep -q 'menuentry "Windows"' "$LOGS/installed-ID1.txt" 2>/dev/null && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/installed-ID1.txt" 2>/dev/null; then
+    jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/installed-ID1.txt)"
+  elif grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null; then
+    jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)"
+  else
+    jset install dualboot_windows_entry "0 (see logs/installed-ID1.txt + logs/install-ID-hostcheck.txt)"
+  fi
   # Installed boot 2: Windows entry -> stub boot manager screen.
   EXPECTED_LABEL="none"
   if start_qemu_install ID2 "" "" "$ID_IMG"; then
@@ -2126,7 +2263,7 @@ run_install_id() {
   stop_qemu_hard ID2
   local ok=0
   [ "$(vget "d['install'].get('dualboot_home','')")" = "1 (shots/ID1-02-installed-home.png; menu shots/ID1-00-grub.png)" ] && \
-  [ "$(vget "d['install'].get('dualboot_windows_entry','')")" = "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)" ] && \
+  { [ "$(vget "d['install'].get('dualboot_windows_entry','')")" = "1 (grub.cfg chainloader entry; logs/installed-ID1.txt)" ] || [ "$(vget "d['install'].get('dualboot_windows_entry','')")" = "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)" ]; } && \
   [ "$(vget "d['install'].get('dualboot_bootmgr_untouched','')")" = "1 (bootmgfw.efi sha256 unchanged)" ] && \
   [ "$(vget "d['install'].get('dualboot_ntfs_untouched','')")" = "1 (partition line + NTFS slice hash unchanged)" ] && ok=1
   jset install dualboot_ok "$ok"
@@ -2213,11 +2350,12 @@ run_install_ip() {
   if boot_installed IP1 "$IP_IMG" 0 wrong2 "$rec_pass"; then
     jset install private_wrong_x2_locked "$(vget "d['profiles'].get('IP1',{}).get('wrong_pass_all_locked','0')")"
     jset install private_recovery_unlock "$(vget "d['profiles'].get('IP1',{}).get('luks_unlock_ok','0')")"
-    if wait_android IP1; then
-      wait_provisioned IP1 600 || true
+    write_install_marker_linux IP1
+    if wait_android IP1 45; then
+      wait_provisioned IP1 300 || true
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
       adb_screencap IP1-02-installed-home || true
-      write_install_marker
+      write_install_marker_android IP1
       jset install private_home_recovery_boot "1 (shots/IP1-02-installed-home.png)"
     else
       jset install private_home_recovery_boot "0-waydroid-down"
@@ -2229,8 +2367,8 @@ run_install_ip() {
   # Installed boot 2: main passphrase unlock + marker survival.
   if boot_installed IP2 "$IP_IMG" 0 correct "$LAB_INSTALL_PASS"; then
     jset install private_main_unlock "$(vget "d['profiles'].get('IP2',{}).get('luks_unlock_ok','0')")"
-    wait_android IP2 || true
-    if check_install_marker IP2; then jset install private_marker_survives "1"; else jset install private_marker_survives "0"; fi
+    wait_android IP2 30 || true
+    if check_install_marker IP2 IP1; then jset install private_marker_survives "1"; else jset install private_marker_survives "0"; fi
     adb_screencap IP2-02-installed-home || true
   fi
   stop_qemu IP2
