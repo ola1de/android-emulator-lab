@@ -235,6 +235,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat netcat-openbsd sshpass openssh-client android-tools-adb python3-pil unzip curl jq xz-utils cryptsetup e2fsprogs ntfs-3g exfatprogs gdisk mtools dosfstools grub-efi-amd64-bin
           qemu-system-x86_64 --version | head -1
+          sudo modprobe vgem || echo "vgem modprobe failed"
+          ls -la /dev/dri/ || echo "no /dev/dri"
           adb version | head -1
           cryptsetup --version | head -1
           ls /usr/share/OVMF/ 2>/dev/null || echo "no OVMF dir (BIOS fallback will be used)"
