@@ -363,12 +363,26 @@ check_mode() {
         log "tab.props fingerprint untouched OK"
     fi
 
+    # Samsung bootclasspath stub contract: stage-overlay must require
+    # sem-stub.jar and patch BOOTCLASSPATH; the build must pass the
+    # system image and assert the staged result.
+    local so="${CONFIG_DIR}/usr/local/bin/s26-stage-overlay"
+    grep -q 'sem-stub' "$so" && grep -q 'BOOTCLASSPATH' "$so" && grep -q 'init.environ.rc' "$so" \
+        && log "sem-stub bootclasspath patching OK (s26-stage-overlay)" \
+        || { log "sem-stub bootclasspath patching MISSING in s26-stage-overlay"; fail=1; }
+    grep -q -- '--system-img' "${BASH_SOURCE[0]}" && grep -q 'sem-stub.jar not staged' "${BASH_SOURCE[0]}" \
+        && log "sem-stub build assertions OK" \
+        || { log "sem-stub build assertions MISSING"; fail=1; }
+
     # Bundle validation (when supplied): placement.json must parse and
     # every P/S apk must exist; staging dry-run must succeed.
     if [ -n "$ASSET_BUNDLE" ]; then
         if [ -d "$ASSET_BUNDLE" ]; then
             python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" --bundle "$ASSET_BUNDLE" --check >/dev/null \
                 && log "bundle placement OK: $ASSET_BUNDLE" || { log "bundle placement FAIL"; fail=1; }
+            [ -f "${ASSET_BUNDLE}/framework/sem-stub.jar" ] \
+                && log "bundle sem-stub.jar OK" \
+                || { log "bundle sem-stub.jar MISSING (Samsung apps would crash on SemSystemProperties)"; fail=1; }
         else
             log "ASSET_BUNDLE not a directory: $ASSET_BUNDLE"; fail=1
         fi
@@ -790,10 +804,30 @@ EOF
         cp -a "${BUNDLE_DIR}/." config/includes.chroot/usr/share/s26/bundle/
         [ -f config/includes.chroot/usr/share/s26/bundle/placement.json ] || die "bundle copy failed: placement.json missing in includes.chroot"
         log "staging Waydroid overlay from bundle placement.json"
+        # Samsung bootclasspath stub: s26-stage-overlay reads
+        # init.environ.rc out of the system image (debugfs) and stages a
+        # BOOTCLASSPATH-patched copy into the overlay. debugfs comes from
+        # e2fsprogs; install it in the build container if absent.
+        command -v debugfs >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq e2fsprogs; } \
+            || die "debugfs (e2fsprogs) unavailable; cannot patch init.environ.rc"
         python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
             --bundle "$BUNDLE_DIR" \
             --overlay config/includes.chroot/var/lib/waydroid/overlay \
+            --system-img "${imgdir}/system.img" \
             || die "overlay staging failed"
+        # Bootclasspath assertions: sem-stub.jar staged and a staged
+        # init.environ.rc carries it on BOOTCLASSPATH.
+        local ov="config/includes.chroot/var/lib/waydroid/overlay"
+        [ -f "${ov}/system/framework/sem-stub.jar" ] \
+            || die "sem-stub.jar not staged at ${ov}/system/framework/sem-stub.jar"
+        local bc_ok=0 bc_f
+        for bc_f in "${ov}/init.environ.rc" "${ov}/system/etc/init/hw/init.environ.rc"; do
+            if [ -f "$bc_f" ] && grep -q 'BOOTCLASSPATH.*/system/framework/sem-stub.jar' "$bc_f"; then
+                log "bootclasspath OK: $bc_f carries sem-stub.jar"
+                bc_ok=1
+            fi
+        done
+        [ "$bc_ok" = "1" ] || die "no staged init.environ.rc carries sem-stub.jar on BOOTCLASSPATH"
     else
         log "no Tab bundle; shipping without Tab apps"
     fi
