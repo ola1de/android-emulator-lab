@@ -121,8 +121,12 @@ class ImageReader:
     else via loop mount. listdir/cat return None on failure; every
     step is recorded in diag lines for the build log."""
 
-    def __init__(self, img: Path, diag):
+    def __init__(self, img: Path, diag, tmp_base=None):
         self.img = img
+        # Extract/mount scratch must live on disk, not a small tmpfs
+        # /tmp (live-system /tmp is RAM-backed; a full EROFS extract
+        # is ~2.3G). Callers pass the overlay's parent (persistence).
+        self.tmp_base = str(tmp_base) if tmp_base and Path(tmp_base).is_dir() else None
         self.diag = diag
         self.fs = img_fs_type(img)
         self.root = None      # extracted/mounted tree Path, when used
@@ -141,7 +145,7 @@ class ImageReader:
         if not simg2img:
             self.diag.append("environ: sparse image but simg2img missing")
             return
-        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-", dir=self.tmp_base))
         raw = self.tmpdir / "system.raw.img"
         r = subprocess.run([simg2img, str(self.img), str(raw)],
                            capture_output=True, text=True, timeout=600)
@@ -154,7 +158,7 @@ class ImageReader:
     def _open_erofs(self):
         fsck = shutil.which("fsck.erofs")
         if fsck:
-            self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+            self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-", dir=self.tmp_base))
             out = self.tmpdir / "root"
             r = subprocess.run([fsck, f"--extract={out}", str(self.img)],
                                capture_output=True, text=True, timeout=900)
@@ -166,7 +170,7 @@ class ImageReader:
         self._open_mount()
 
     def _open_mount(self):
-        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-"))
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="s26-sysimg-", dir=self.tmp_base))
         mnt = self.tmpdir / "mnt"
         mnt.mkdir(parents=True, exist_ok=True)
         r = subprocess.run(["mount", "-o", "loop,ro", str(self.img), str(mnt)],
@@ -253,6 +257,47 @@ def patch_environ(text: str):
     return "\n".join(out_lines) + "\n", True
 
 
+def pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def pb_jar_entry(path: str, ctype: int) -> bytes:
+    """Encode one Jar entry of bootclasspath.pb (field1 repeated Jar:
+    Jar.path=1 string, Jar.type=2 enum 1=BOOTCLASSPATH,
+    2=SYSTEMSERVERCLASSPATH, 3=DEX2OATBOOTCLASSPATH)."""
+    pb = path.encode()
+    inner = b"\x0a" + pb_varint(len(pb)) + pb + b"\x10" + pb_varint(ctype)
+    return b"\x0a" + pb_varint(len(inner)) + inner
+
+
+def pb_jar_paths(data: bytes):
+    """Best-effort list of jar paths in a classpaths .pb (for diag)."""
+    paths, i = [], 0
+    while i < len(data):
+        if data[i] != 0x0A:
+            break
+        i += 1
+        ln, shift = 0, 0
+        while i < len(data):
+            b = data[i]; i += 1
+            ln |= (b & 0x7F) << shift; shift += 7
+            if not b & 0x80:
+                break
+        entry = data[i:i + ln]; i += ln
+        if entry[:1] == b"\x0a" and len(entry) > 2:
+            plen = entry[1]
+            paths.append(entry[2:2 + plen].decode("utf-8", errors="replace"))
+    return paths
+
+
 def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
     """Patch init.environ.rc from the system image into the overlay.
     Returns (staged_descriptions, errors, diag_lines). Diag lines are
@@ -278,7 +323,7 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
             diag.append(f"note: {msg} (auto-search; build-time staging is primary)")
         return staged, errors, diag
 
-    reader = ImageReader(img, diag)
+    reader = ImageReader(img, diag, tmp_base=overlay.parent)
     patched_files = {}  # container path -> patched text
     try:
         diag.append(f"environ: searching {img} for BOOTCLASSPATH exports")
@@ -301,13 +346,41 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
             patched_files[cpath] = patched
             diag.append(f"environ: {cand} BOOTCLASSPATH patched with {SEM_STUB_CP} "
                         f"-> container {cpath}")
-        if not patched_files:
+        # Android 14+ derives BOOTCLASSPATH at boot: derive_classpath
+        # reads etc/classpaths/bootclasspath.pb (protobuf Jar entries)
+        # and init load_exports the result. Append sem-stub Jar entries
+        # (type 1 BOOTCLASSPATH + type 3 DEX2OATBOOTCLASSPATH) to the
+        # image's pb and stage it into the overlay.
+        pb_patched = None
+        for cand in ("/system/etc/classpaths/bootclasspath.pb",
+                     "/etc/classpaths/bootclasspath.pb"):
+            raw = reader.cat(cand)
+            if raw is None:
+                diag.append(f"environ: {cand} absent/unreadable")
+                continue
+            before = pb_jar_paths(raw)
+            diag.append(f"environ: {cand} present ({len(raw)} bytes); "
+                        f"jars: {before}")
+            if SEM_STUB_CP in before:
+                pb_patched = raw
+                diag.append("environ: bootclasspath.pb already carries sem-stub.jar")
+            else:
+                pb_patched = raw + pb_jar_entry(SEM_STUB_CP, 1) + pb_jar_entry(SEM_STUB_CP, 3)
+                after = pb_jar_paths(pb_patched)
+                if SEM_STUB_CP not in after:
+                    diag.append("environ: bootclasspath.pb append did not round-trip")
+                    pb_patched = None
+                else:
+                    diag.append(f"environ: bootclasspath.pb patched "
+                                f"({len(raw)} -> {len(pb_patched)} bytes); jars now: {after}")
+            break
+        if not patched_files and pb_patched is None:
             root_names = reader.listdir("/")
             diag.append(f"environ: image root entries: {root_names}")
             for d in ("/etc/init/hw", "/system/etc/init/hw", "/etc/init", "/system/etc/init"):
                 diag.append(f"environ: {d} entries: {reader.listdir(d)}")
-            errors.append(f"no BOOTCLASSPATH export found in {img} fs={reader.fs} "
-                          f"(searched {', '.join(RC_SEARCH_FILES)})")
+            errors.append(f"no BOOTCLASSPATH export or bootclasspath.pb found in {img} fs={reader.fs} "
+                          f"(searched {', '.join(RC_SEARCH_FILES)} + etc/classpaths/bootclasspath.pb)")
             return staged, errors, diag
     finally:
         reader.close()
@@ -332,6 +405,15 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
                 continue
         staged.append(f"file {cand.lstrip('/')} "
                       f"(BOOTCLASSPATH + {SEM_STUB_CP})")
+    if pb_patched is not None:
+        dst = overlay / "system" / "etc" / "classpaths" / "bootclasspath.pb"
+        if not check:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(pb_patched)
+            if SEM_STUB_CP not in pb_jar_paths(dst.read_bytes()):
+                errors.append(f"staged {dst} does not carry {SEM_STUB_CP}")
+        staged.append("file system/etc/classpaths/bootclasspath.pb "
+                      f"(BOOTCLASSPATH + DEX2OATBOOTCLASSPATH {SEM_STUB_CP})")
     return staged, errors, diag
 
 
