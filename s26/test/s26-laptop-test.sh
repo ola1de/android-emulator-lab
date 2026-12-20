@@ -15,7 +15,7 @@ boot_avd() { # avd logprefix
   "$ADB" logcat -b main,system,crash -v threadtime > "$SHOTS/$2-logcat-live.txt" 2>/dev/null &
   LOGCAT_PID=$!
   B=""
-  for i in $(seq 1 60); do
+  for i in $(seq 1 90); do
     if ! kill -0 $EMU_PID 2>/dev/null; then echo "emulator process died ($1)" >> "$LOG"; break; fi
     B=$(timeout 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     [ "$B" = "1" ] && break; sleep 10
@@ -118,6 +118,10 @@ sleep 30
 dismiss_anr
 wake
 "$ADB" shell input keyevent 3; sleep 5; shot 01b-home-wallpaper
+sleep 20
+wake
+"$ADB" shell input keyevent 3; sleep 8; shot 01c-home-late
+echo "HOME top (late): $("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity)" >> "$LOG"
 "$ADB" shell input swipe 960 900 960 200 300; sleep 3; shot 02-drawer
 "$ADB" shell input keyevent 4
 "$ADB" shell am start -a android.settings.DEVICE_INFO_SETTINGS >/dev/null 2>&1; sleep 4; shot 03-about
@@ -155,11 +159,19 @@ fi
 SFATAL=$("$ADB" logcat -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
 echo "SETTINGS pid=${SPID:-none} fatal=$SFATAL" >> "$LOG"
 "$ADB" logcat -d > "$SHOTS/04-settings.logcat.txt" 2>/dev/null
-if ! tap_text "About tablet"; then
+ABOUT_OK=0
+for i in 1 2 3 4 5 6; do
+  dismiss_anr
+  if tap_text "About tablet" || tap_text "About device" || tap_text "About phone"; then ABOUT_OK=1; break; fi
   "$ADB" shell input swipe 960 800 960 300 300; sleep 2
-  tap_text "About tablet" || tap_text "About device" || tap_text "About phone" || true
-fi
+done
+echo "ABOUT_TAP ok=$ABOUT_OK" >> "$LOG"
 sleep 4; shot 05-about-tablet
+if [ "$ABOUT_OK" = "0" ]; then
+  "$ADB" shell am start -W -a android.settings.DEVICE_INFO_SETTINGS >> "$LOG" 2>&1; sleep 6
+  dismiss_anr
+  shot 05-about-tablet
+fi
 tap_text "Software information" || tap_text "Android version" || true
 sleep 4; shot 06-software-info
 "$ADB" shell input keyevent 3; sleep 2
