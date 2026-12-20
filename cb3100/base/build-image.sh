@@ -367,7 +367,7 @@ check_mode() {
     # sem-stub.jar and patch BOOTCLASSPATH; the build must pass the
     # system image and assert the staged result.
     local so="${CONFIG_DIR}/usr/local/bin/s26-stage-overlay"
-    grep -q 'sem-stub' "$so" && grep -q 'BOOTCLASSPATH' "$so" && grep -q 'init.environ.rc' "$so" \
+    grep -q 'sem-stub' "$so" && grep -q 'BOOTCLASSPATH' "$so" && grep -q 'init.environ.rc' "$so" && grep -q 'framework merge' "$so" \
         && log "sem-stub bootclasspath patching OK (s26-stage-overlay)" \
         || { log "sem-stub bootclasspath patching MISSING in s26-stage-overlay"; fail=1; }
     grep -q -- '--system-img' "${BASH_SOURCE[0]}" && grep -q 'sem-stub.jar not staged' "${BASH_SOURCE[0]}" \
@@ -838,6 +838,15 @@ EOF
             bc_ok=1
         fi
         [ "$bc_ok" = "1" ] || die "no staged rc/bootclasspath.pb carries sem-stub.jar on BOOTCLASSPATH"
+        # ART loads bootclasspath classes from the boot image only; the
+        # stub dex must also be merged into framework.jar (extra dex
+        # entry, stored) so odrefresh regenerates the boot image with
+        # the stub classes. Assert the merged jar is staged.
+        [ -f "${ov}/system/framework/framework.jar" ] \
+            || die "merged framework.jar not staged at ${ov}/system/framework/framework.jar"
+        grep -aq 'SemSystemProperties' "${ov}/system/framework/framework.jar" \
+            && log "framework.jar merge OK: stub dex present (SemSystemProperties)" \
+            || die "staged framework.jar lacks SemSystemProperties stub dex"
     else
         log "no Tab bundle; shipping without Tab apps"
     fi
