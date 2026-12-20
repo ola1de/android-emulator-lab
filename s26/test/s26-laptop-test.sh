@@ -136,10 +136,18 @@ done
 "$ADB" shell am force-stop com.android.settings 2>/dev/null
 "$ADB" logcat -c 2>/dev/null
 wake
-"$ADB" shell am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 6
+"$ADB" shell am start -W -a android.settings.SETTINGS >> "$LOG" 2>&1; sleep 10
 dismiss_anr
 shot 04-settings
+echo "SETTINGS top: $("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity)" >> "$LOG"
 SPID=$("$ADB" shell pidof com.android.settings 2>/dev/null | tr -d '\r')
+if [ -z "$SPID" ]; then
+  "$ADB" shell am start -W -n com.android.settings/.homepage.SettingsHomepageActivity >> "$LOG" 2>&1; sleep 10
+  dismiss_anr
+  shot 04-settings
+  echo "SETTINGS top (explicit): $("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity)" >> "$LOG"
+  SPID=$("$ADB" shell pidof com.android.settings 2>/dev/null | tr -d '\r')
+fi
 SFATAL=$("$ADB" logcat -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
 echo "SETTINGS pid=${SPID:-none} fatal=$SFATAL" >> "$LOG"
 "$ADB" logcat -d > "$SHOTS/04-settings.logcat.txt" 2>/dev/null
