@@ -224,8 +224,8 @@ INTERNAL_HASH_BEFORE=""
 
 write_persistence_conf_file() { # $1 path — tailored conf, same as tab-lab-luks-setup
   cat > "$1" <<'EOF'
-/home union
-/var/lib/waydroid union
+/home bind
+/var/lib/waydroid bind
 /var/lib/tab bind
 /var/lib/s26 bind
 /var/lib/bluetooth bind
