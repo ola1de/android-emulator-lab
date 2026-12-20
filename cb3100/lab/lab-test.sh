@@ -394,7 +394,7 @@ start_qemu() {
   rm -f "$MON_SOCK" "$SER_SOCK"; : > "$SERIAL_LOG"
   local -a args=(
     -machine q35,accel=kvm -cpu "$cpu" -m "$ram" -smp "$smp"
-    -display none
+    -display egl-headless
     -monitor "unix:$MON_SOCK,server,nowait"
     -chardev "socket,id=ser0,path=$SER_SOCK,server=on,wait=off,logfile=$SERIAL_LOG,logappend=on"
     -serial chardev:ser0
