@@ -832,7 +832,12 @@ EOF
                 bc_ok=1
             fi
         done
-        [ "$bc_ok" = "1" ] || die "no staged rc file carries sem-stub.jar on BOOTCLASSPATH"
+        # Android 14+ derive_classpath route: bootclasspath.pb Jar entry.
+        if [ -f "${ov}/system/etc/classpaths/bootclasspath.pb" ] && grep -aq '/system/framework/sem-stub.jar' "${ov}/system/etc/classpaths/bootclasspath.pb"; then
+            log "bootclasspath OK: ${ov}/system/etc/classpaths/bootclasspath.pb carries sem-stub.jar (derive_classpath)"
+            bc_ok=1
+        fi
+        [ "$bc_ok" = "1" ] || die "no staged rc/bootclasspath.pb carries sem-stub.jar on BOOTCLASSPATH"
     else
         log "no Tab bundle; shipping without Tab apps"
     fi
