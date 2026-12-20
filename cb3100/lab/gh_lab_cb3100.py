@@ -39,7 +39,10 @@ REPO = "ola1de/android-emulator-lab"
 WORKFLOW = "cb3100-lab.yml"
 LAB_DIR = pathlib.Path(__file__).resolve().parent
 ALLOWED_PUSH_PREFIXES = ("cb3100/",)
-ALLOWED_PUSH_EXACT = {".github/workflows/cb3100-lab.yml"}
+ALLOWED_PUSH_EXACT = {
+    ".github/workflows/cb3100-lab.yml",
+    ".github/workflows/cb3100-tab-bundle.yml",
+}
 
 
 class Redir(Exception):
@@ -175,6 +178,17 @@ def main():
         print("dispatch", s, r.get("message", "ok"), inputs)
         if s not in (200, 201, 204):
             raise SystemExit(f"dispatch failed: {s} {r}")
+
+    elif cmd == "dispatch-wf":
+        wf = sys.argv[2]
+        if wf not in ("cb3100-lab.yml", "cb3100-tab-bundle.yml"):
+            raise SystemExit(f"dispatch-wf refused: {wf} is outside the cb3100 namespace")
+        inputs = dict(a.split("=", 1) for a in sys.argv[3:])
+        s, r, _ = api("POST", f"/repos/{REPO}/actions/workflows/{wf}/dispatches",
+                      {"ref": "main", "inputs": inputs})
+        print("dispatch-wf", s, wf, r.get("message", "ok"), inputs)
+        if s not in (200, 201, 204):
+            raise SystemExit(f"dispatch-wf failed: {s} {r}")
 
     elif cmd == "status":
         run_id = sys.argv[2]
