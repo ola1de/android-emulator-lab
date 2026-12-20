@@ -288,6 +288,11 @@ if [ -f patched/com.android.settings.apk ]; then
     debugfs -w -R "rm /priv-app/SettingsGoogle/SettingsGoogle.apk" "$SYSEXTIMG" >/dev/null 2>&1 || true
     debugfs -w -R "rm /system_ext/priv-app/SettingsGoogle/SettingsGoogle.apk" "$SYSEXTIMG" >/dev/null 2>&1 || true
     echo "stock SettingsGoogle removal attempted (system_ext)"
+# Google Digital Wellbeing crash-loops on the graft and its dialog pollutes
+# every frame; Samsung devices use Samsung's own wellbeing surfaces.
+debugfs -w -R "rm /priv-app/Wellbeing/Wellbeing.apk" "$PRODIMG" >/dev/null 2>&1 || true
+debugfs -w -R "rm /app/Wellbeing/Wellbeing.apk" "$PRODIMG" >/dev/null 2>&1 || true
+echo "Wellbeing removal attempted (product)"
   fi
   dbgS "rm /system/priv-app/Settings/Settings.apk"
   dbgS "rm /system/priv-app/SettingsGoogle/SettingsGoogle.apk"
@@ -510,19 +515,29 @@ import glob, xml.dom.minidom
 for f in sorted(glob.glob('/tmp/back-privapp-permissions-s26-*.xml')): xml.dom.minidom.parse(f)
 print('privapp chunks verified: content + XML parse OK')"
 putS assets/floating_feature.xml "/system/etc/floating_feature.xml"
+# CSC feature files for SemCscFeature consumers (Camera etc.)
+if [ -d assets/csc-files ]; then
+  for f in assets/csc-files/*.xml; do
+    [ -f "$f" ] || continue
+    putS "$f" "/system/etc/csc/$(basename "$f")"
+    putP "$f" "/etc/csc/$(basename "$f")"
+  done
+fi
 
 echo "== 8. identity props: system + product + vendor =="
 # Identity from harvested Tab firmware (assets/identity.txt), Tab S12 Ultra defaults.
-ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx; ID_ONEUI=90000
+ID_MODEL=SM-X946B; ID_DEVICE=gts12ultra; ID_NAME=gts12ultraxxx; ID_ONEUI=90000; ID_INCREMENTAL=X946BXXS3AZL3
 if [ -f assets/identity.txt ]; then
   v=$(grep -m1 '^ro.product.model=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_MODEL=$v
   v=$(grep -m1 '^ro.product.device=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_DEVICE=$v
   v=$(grep -m1 '^ro.product.name=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_NAME=$v
   v=$(grep -m1 '^ro.build.version.oneui=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_ONEUI=$v
+  v=$(grep -m1 '^ro.build.version.incremental=' assets/identity.txt | cut -d= -f2) || true; [ -n "$v" ] && ID_INCREMENTAL=$v
 fi
-echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME oneui=$ID_ONEUI"
+echo "identity: model=$ID_MODEL device=$ID_DEVICE name=$ID_NAME oneui=$ID_ONEUI incremental=$ID_INCREMENTAL"
 export ID_MODEL ID_DEVICE ID_NAME
 debugfs -R "dump /system/build.prop $WORK/sys-build.prop" "$SYSIMG" 2>/dev/null
+sed -i "s|^ro.build.display.id=.*|ro.build.display.id=$ID_INCREMENTAL|; s|^ro.build.version.incremental=.*|ro.build.version.incremental=$ID_INCREMENTAL|" "$WORK/sys-build.prop"
 cat >> "$WORK/sys-build.prop" <<EOF
 ro.product.system.brand=samsung
 ro.product.system.manufacturer=samsung
