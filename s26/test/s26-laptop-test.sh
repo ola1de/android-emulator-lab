@@ -11,12 +11,13 @@ ADB=$ANDROID_HOME/platform-tools/adb
 boot_avd() { # avd logprefix
   "$EMU" -avd "$1" -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -wipe-data -show-kernel -memory 4096 -cores 4 > "$SHOTS/$2-emulator.log" 2>&1 &
   EMU_PID=$!
-  timeout 180 "$ADB" wait-for-device || echo "wait-for-device TIMEOUT ($1)" >> "$LOG"
+  timeout 120 "$ADB" wait-for-device || echo "wait-for-device TIMEOUT ($1)" >> "$LOG"
   "$ADB" logcat -b main,system,crash -v threadtime > "$SHOTS/$2-logcat-live.txt" 2>/dev/null &
   LOGCAT_PID=$!
   B=""
   for i in $(seq 1 60); do
-    B=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+    if ! kill -0 $EMU_PID 2>/dev/null; then echo "emulator process died ($1)" >> "$LOG"; break; fi
+    B=$(timeout 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     [ "$B" = "1" ] && break; sleep 10
   done
   echo "boot_completed=$B ($1) after ~$((i*10))s" | tee -a "$LOG"
@@ -64,11 +65,11 @@ sleep 20
 shot 00-first-screen
 if [ "$B" != "1" ]; then
   echo "BOOT FAILED - dumping diagnostics" >> "$LOG"
-  "$ADB" shell getprop >> "$LOG" 2>&1 || true
-  "$ADB" logcat -d -b main,system,crash -v threadtime > "$SHOTS/boot-logcat.txt" 2>/dev/null || true
-  "$ADB" shell "ls /data/tombstones/ 2>/dev/null; cat /data/tombstones/tombstone_00 2>/dev/null | head -100" > "$SHOTS/tombstones.txt" 2>/dev/null || true
+  timeout 15 "$ADB" shell getprop >> "$LOG" 2>&1 || true
+  timeout 20 "$ADB" logcat -d -b main,system,crash -v threadtime > "$SHOTS/boot-logcat.txt" 2>/dev/null || true
+  timeout 15 "$ADB" shell "ls /data/tombstones/ 2>/dev/null; cat /data/tombstones/tombstone_00 2>/dev/null | head -100" > "$SHOTS/tombstones.txt" 2>/dev/null || true
   kill $LOGCAT_PID 2>/dev/null || true
-  "$ADB" emu kill 2>/dev/null || kill $EMU_PID 2>/dev/null || true
+  timeout 10 "$ADB" emu kill 2>/dev/null || kill $EMU_PID 2>/dev/null || true
   echo "TEST_DONE_BOOT_FAILED" >> "$LOG"
   cat "$LOG"; exit 0
 fi
