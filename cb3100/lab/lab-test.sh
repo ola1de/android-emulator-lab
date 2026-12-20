@@ -705,10 +705,9 @@ wait_android() { # $1 profile
   # up without a compositor; cap the wait so the matrix keeps moving.
   if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
   for i in $(seq 1 $tries); do
-    adb connect "127.0.0.1:$ADB_PORT" >>"$MAIN_LOG" 2>&1 || true
-    if adb -s "127.0.0.1:$ADB_PORT" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
-      ADB_TARGET="127.0.0.1:$ADB_PORT"; break
-    fi
+    # NOTE: no direct adb connect to QEMU hostfwd 5555 — adb registers it
+    # as emulator-5554/offline (nothing listens on guest :5555) and poisons
+    # later connects. Tunnel to the container IP only.
     if ssh_up; then
       local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
       if [ "$bc" = "1" ] && [ -z "${ADBD_TCP_SET:-}" ]; then
@@ -721,12 +720,14 @@ wait_android() { # $1 profile
         adb start-server >/dev/null 2>&1 || true
         local pubkey_b64=""; [ -f "$HOME/.android/adbkey.pub" ] && pubkey_b64=$(base64 -w0 < "$HOME/.android/adbkey.pub")
         if [ -n "$pubkey_b64" ]; then
-          ssh_sudo "waydroid shell -- sh -c 'mkdir -p /data/misc/adb; echo $pubkey_b64 | base64 -d > /data/misc/adb/adb_keys; chown 1000:2000 /data/misc/adb/adb_keys; chmod 640 /data/misc/adb/adb_keys'" >/dev/null 2>&1 || true
+          # Write via guest host path (nested waydroid-shell quoting broke
+          # the in-container form). /data/misc/adb == /var/lib/waydroid/data/misc/adb.
+          ssh_sudo "mkdir -p /var/lib/waydroid/data/misc/adb; echo $pubkey_b64 | base64 -d > /var/lib/waydroid/data/misc/adb/adb_keys; chmod 644 /var/lib/waydroid/data/misc/adb/adb_keys; ls -l /var/lib/waydroid/data/misc/adb/adb_keys" >>"$MAIN_LOG" 2>&1 || true
         fi
         ssh_sudo "waydroid shell -- setprop service.adb.tcp.port 5555; waydroid shell -- stop adbd; waydroid shell -- start adbd" >/dev/null 2>&1 || true
-        adb disconnect >/dev/null 2>&1 || true
+        adb kill-server >/dev/null 2>&1 || true; adb start-server >/dev/null 2>&1 || true
         ADBD_TCP_SET=1; sleep 4
-        log "[$prof] adb devices: $(adb devices 2>/dev/null | tail -n +2 | tr '\n' ';')"
+        log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
       fi
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
@@ -749,7 +750,8 @@ wait_android() { # $1 profile
         echo "== logcat tail =="; ssh_sudo "timeout 15 waydroid logcat 2>&1 | tail -200"
         echo "== focus window =="; ssh_sudo "waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5"
         echo "== HOME role =="; ssh_sudo "waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1; waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'"
-        echo "== crash logcat =="; ssh_sudo "timeout 15 waydroid logcat -b crash -d 2>&1 | tail -60"
+        echo "== crash logcat =="; ssh_sudo "waydroid shell -- logcat -b crash -d 2>&1 | tail -60"
+        echo "== adbd state =="; ssh_sudo "waydroid shell -- getprop service.adb.tcp.port; waydroid shell -- getprop init.svc.adbd; waydroid shell -- ls -l /data/misc/adb/ 2>&1"
         echo "== provision log =="; ssh_sudo "cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40"
         echo "== s26-session log =="; ssh_sudo "cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60"
         ssh_sudo "waydroid shell -- screencap -p /sdcard/cb3100-diag.png" >/dev/null 2>&1 || true
