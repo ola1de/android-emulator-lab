@@ -358,8 +358,8 @@ write_persistence_conf() {
 # Tab tailored persistence (live-boot persistence.conf syntax:
 # DIR [bind|union|link][,source=PATH]). Deliberately NOT persisted:
 # /var/log (journal is volatile), /var/cache, /tmp, ~/.cache (tmpfs).
-/home union
-/var/lib/waydroid union
+/home bind
+/var/lib/waydroid bind
 /var/lib/s26 bind
 /var/lib/bluetooth bind
 /etc/NetworkManager/system-connections bind
