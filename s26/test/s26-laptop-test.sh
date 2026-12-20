@@ -24,14 +24,19 @@ boot_avd() { # avd logprefix
 }
 shot() { "$ADB" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; echo "shot $1" >> "$LOG"; }
 dismiss_anr() {
-  # Tap "Wait" on any ANR dialog via uiautomator bounds; harmless if none.
+  # Tap "Wait" on ANR dialogs and "Close app" on crash dialogs via
+  # uiautomator bounds; harmless if none. Crash dialogs otherwise pollute
+  # every later screenshot (run49).
   "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 0
-  XY=$("$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -i 'text="Wait"' | grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
-  set -- $XY
-  if [ $# -eq 4 ]; then
-    "$ADB" shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 )) >/dev/null 2>&1
-    echo "ANR Wait tapped" >> "$LOG"; sleep 3
-  fi
+  for label in Wait "Close app"; do
+    XY=$("$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -i "text=\"$label\"" | grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
+    set -- $XY
+    if [ $# -eq 4 ]; then
+      "$ADB" shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 )) >/dev/null 2>&1
+      echo "dialog '$label' tapped" >> "$LOG"; sleep 3
+      "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 0
+    fi
+  done
 }
 tap_text() { # exact visible text; taps its centre; returns 0 if tapped
   local txt=$1
@@ -98,6 +103,10 @@ case "$SETCODE" in
   *product*) echo "SETTINGS_FLAVOUR=SAMSUNG grafted SecSettings" >> "$LOG";;
   *) echo "SETTINGS_FLAVOUR=unknown" >> "$LOG";;
 esac
+for dpkg in com.sec.android.app.launcher com.android.settings; do
+  echo "PERMS $dpkg:" >> "$LOG"
+  "$ADB" shell dumpsys package "$dpkg" 2>/dev/null | grep -A40 'grantedPermissions' | grep -E 'ROLE|INTERACT|KEYGUARD|WRITE_SECURE|MANAGE_' >> "$LOG" || true
+done
 "$ADB" shell am force-stop com.android.settings 2>/dev/null
 "$ADB" logcat -c 2>/dev/null
 "$ADB" shell am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 6
@@ -133,8 +142,9 @@ for pkg in $APPS; do
   dismiss_anr
   PID=$("$ADB" shell pidof "$pkg" 2>/dev/null | tr -d '\r')
   FATAL=$("$ADB" logcat -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
+  FG=$("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 -oE 'topResumedActivity=ActivityRecord\{[^}]*' | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+' | head -1)
   shot "$(printf %02d $n)-$pkg"
-  echo "APP $pkg pid=${PID:-none} fatal=$FATAL" >> "$LOG"
+  echo "APP $pkg pid=${PID:-none} fatal=$FATAL fg=${FG:-unknown}" >> "$LOG"
   "$ADB" logcat -d > "$SHOTS/$(printf %02d $n)-$pkg.logcat.txt" 2>/dev/null
   "$ADB" shell input keyevent 3; sleep 2
   n=$((n+1))
