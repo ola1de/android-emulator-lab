@@ -81,12 +81,109 @@ def strip_shared_user(data):
         off += csize
     return data, False
 
+def _enc_len8(n):
+    return bytes([n]) if n < 128 else bytes([((n >> 8) & 0x7f) | 0x80, n & 0xff])
+
+def rebuild_pool(strings, utf8):
+    offsets = []
+    blob = b''
+    for s in strings:
+        offsets.append(len(blob))
+        if utf8:
+            b = s.encode('utf-8')
+            blob += _enc_len8(len(s)) + _enc_len8(len(b)) + b + b'\x00'
+        else:
+            b = s.encode('utf-16-le')
+            n = len(s)
+            blob += (struct.pack('<H', n) if n < 0x8000 else struct.pack('<HH', 0x8000 | (n >> 16), n & 0xffff)) + b + b'\x00\x00'
+    header_size = 28
+    strings_start = header_size + 4 * len(strings)
+    flags = 0x100 if utf8 else 0
+    size = strings_start + len(blob)
+    size = (size + 3) & ~3
+    chunk = struct.pack('<HHI', 0x0001, header_size, size)
+    chunk += struct.pack('<IIIII', len(strings), 0, flags, strings_start, 0)
+    for o in offsets:
+        chunk += struct.pack('<I', o)
+    chunk += blob
+    chunk += b'\x00' * (size - len(chunk))
+    return chunk
+
+def add_permissions(data, perms):
+    # Append permission strings to the pool, then clone an existing
+    # <uses-permission> element per added permission (or build one).
+    ctype, hsize, psize = struct.unpack_from('<HHI', data, 8)
+    assert ctype == 0x0001
+    scount, stylecount, flags, sstart, styles = struct.unpack_from('<IIIII', data, 16)
+    assert stylecount == 0, 'styled string pool unsupported'
+    utf8 = bool(flags & 0x100)
+    strs = axml_strings(data)
+    added = []
+    for p in perms:
+        if p not in strs:
+            strs.append(p); added.append(p)
+    for need in ('uses-permission', 'name', 'http://schemas.android.com/apk/res/android'):
+        if need not in strs:
+            strs.append(need)
+    if added or True:
+        pool = rebuild_pool(strs, utf8)
+        data = data[:8] + pool + data[8 + psize:]
+        total = struct.unpack_from('<I', data, 4)[0]
+        data = data[:4] + struct.pack('<I', total - psize + len(pool)) + data[8:]
+    up_idx = strs.index('uses-permission')
+    name_idx = strs.index('name')
+    ns_idx = strs.index('http://schemas.android.com/apk/res/android')
+    # find template uses-permission element (start..end) or manifest start
+    off = 8; template = None; insert_at = None
+    while off + 8 <= len(data):
+        t, hs, cs = struct.unpack_from('<HHI', data, off)
+        if cs <= 0: break
+        if t == 0x0102:
+            ename = struct.unpack_from('<I', data, off + 20)[0]
+            if ename == up_idx and template is None:
+                end = off + cs
+                t2, hs2, cs2 = struct.unpack_from('<HHI', data, end)
+                if t2 == 0x0103:
+                    template = data[off:end + cs2]
+                    insert_at = end + cs2
+            if ename == strs.index('manifest') and insert_at is None:
+                insert_at = off + cs
+        off += cs
+    for p in perms:
+        pidx = strs.index(p)
+        # skip if already requested
+        if template is not None:
+            clone = bytearray(template)
+            astart, asize, acount = struct.unpack_from('<HHH', clone, 24)
+            for i in range(acount):
+                aoff = 16 + astart + i * asize
+                if struct.unpack_from('<I', clone, aoff + 4)[0] == name_idx:
+                    struct.pack_into('<I', clone, aoff + 8, pidx)
+                    struct.pack_into('<I', clone, aoff + 16, pidx)
+            elem = bytes(clone)
+        else:
+            attr = struct.pack('<IIIHBBI', ns_idx, name_idx, pidx, 8, 0, 0x03, pidx)
+            start = struct.pack('<HHI', 0x0102, 36, 36 + len(attr)) + struct.pack('<II', 0, 0xFFFFFFFF) + struct.pack('<IIHHHHHH', 0xFFFFFFFF, up_idx, 20, 20, 1, 0, 0, 0) + attr
+            end = struct.pack('<HHI', 0x0103, 24, 24) + struct.pack('<II', 0, 0xFFFFFFFF) + struct.pack('<II', 0xFFFFFFFF, up_idx)
+            elem = start + end
+        data = data[:insert_at] + elem + data[insert_at:]
+        total = struct.unpack_from('<I', data, 4)[0]
+        data = data[:4] + struct.pack('<I', total + len(elem)) + data[8:]
+        insert_at += len(elem)
+        print('added uses-permission:', p)
+    return data
+
 def main():
     src, dst = sys.argv[1], sys.argv[2]
+    add_perms = []
+    if '--add-perms' in sys.argv:
+        add_perms = sys.argv[sys.argv.index('--add-perms') + 1].split(',')
     zin = zipfile.ZipFile(src)
     manifest = zin.read('AndroidManifest.xml')
     new_manifest, stripped = strip_shared_user(manifest)
     print('sharedUserId stripped:', stripped)
+    if add_perms:
+        new_manifest = add_permissions(new_manifest, add_perms)
     tmp_unsigned = dst + '.unsigned'
     with zipfile.ZipFile(tmp_unsigned, 'w') as zout:
         for item in zin.infolist():
