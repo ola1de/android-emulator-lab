@@ -67,6 +67,7 @@ provision() {
   "$ADB" shell cmd locksettings set-disabled true 2>/dev/null || true
   # Setup wizard grabs HOME on first boot and blocks the launcher (run51).
   "$ADB" shell pm disable com.sec.android.app.SecSetupWizard >/dev/null 2>&1 || true
+  "$ADB" shell pm disable com.google.android.apps.wellbeing >/dev/null 2>&1 || true
   "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity >> "$LOG" 2>&1 || true
   "$ADB" shell cmd role add-role-holder android.app.role.HOME com.sec.android.app.launcher 0 >> "$LOG" 2>&1 || true
   echo "HOME resolves to:" >> "$LOG"
@@ -167,13 +168,14 @@ n=10
 for pkg in $APPS; do
   INST=$("$ADB" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
   if [ -z "$INST" ]; then echo "APP $pkg NOT_INSTALLED" >> "$LOG"; continue; fi
-  for perm in android.permission.POST_NOTIFICATIONS android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO; do
+  for perm in android.permission.POST_NOTIFICATIONS android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.CALL_PHONE android.permission.READ_CALL_LOG android.permission.WRITE_CALL_LOG android.permission.READ_SMS android.permission.SEND_SMS android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.READ_PHONE_STATE android.permission.BODY_SENSORS android.permission.ACTIVITY_RECOGNITION android.permission.BLUETOOTH_CONNECT android.permission.NEARBY_WIFI_DEVICES android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR; do
     "$ADB" shell pm grant "$pkg" "$perm" >/dev/null 2>&1 || true
   done
   "$ADB" shell am force-stop "$pkg" 2>/dev/null
   "$ADB" logcat -c 2>/dev/null
   wake
-  "$ADB" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  MONKEY_OUT=$("$ADB" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 2>&1)
+  case "$MONKEY_OUT" in *"No activities found"*) echo "APP $pkg NO_LAUNCHER" >> "$LOG";; esac
   sleep 8
   dismiss_anr
   PID=$("$ADB" shell pidof "$pkg" 2>/dev/null | tr -d '\r')
@@ -182,6 +184,7 @@ for pkg in $APPS; do
   shot "$(printf %02d $n)-$pkg"
   echo "APP $pkg pid=${PID:-none} fatal=$FATAL fg=${FG:-unknown}" >> "$LOG"
   "$ADB" logcat -d > "$SHOTS/$(printf %02d $n)-$pkg.logcat.txt" 2>/dev/null
+  "$ADB" shell am force-stop "$pkg" 2>/dev/null
   "$ADB" shell input keyevent 3; sleep 2
   n=$((n+1))
 done
