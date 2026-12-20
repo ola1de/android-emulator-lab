@@ -52,7 +52,14 @@ from pathlib import Path
 
 SEM_STUB_JAR = "sem-stub.jar"
 SEM_STUB_CP = "/system/framework/sem-stub.jar"
-ENVIRON_CANDIDATES = ["/init.environ.rc", "/system/etc/init/hw/init.environ.rc"]
+# Container-rootfs mirror paths init may read init.environ.rc from.
+ENVIRON_MIRRORS = ["/init.environ.rc", "/system/etc/init/hw/init.environ.rc"]
+# Image directories searched for init.environ.rc. The Waydroid system
+# image layout varies (Android-root layout with system/ inside, or a
+# bare system-partition layout with etc/ at the image root), so the
+# file is discovered by listing, not assumed.
+ENVIRON_SEARCH_DIRS = ["", "/system", "/etc/init/hw", "/system/etc/init/hw",
+                       "/etc/init", "/system/etc/init"]
 RUNTIME_SYSTEM_IMGS = [
     "/var/lib/waydroid/images/system.img",
     "/etc/waydroid-extra/images/system.img",
@@ -144,58 +151,69 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool):
         if explicit:
             errors.append(msg)
         else:
-            print(f"note: {msg} (auto-search; build-time staging is primary)",
-                  file=sys.stderr)
+            print(f"note: {msg} (auto-search; build-time staging is primary)")
         return staged, errors
     if shutil.which("debugfs") is None:
         msg = "debugfs (e2fsprogs) missing; cannot read init.environ.rc from system image"
         if explicit:
             errors.append(msg)
         else:
-            print(f"note: {msg}", file=sys.stderr)
+            print(f"note: {msg}")
         return staged, errors
 
+    # Discover init.environ.rc by listing candidate directories (image
+    # layout varies). Diagnostics go to stdout: the build log tail is
+    # the evidence surface and stderr ordering hid them in run
+    # 50629403113.
+    print(f"environ: searching {img} for init.environ.rc")
     found = {}  # image path -> patched text
-    for cand in ENVIRON_CANDIDATES:
+    for d in ENVIRON_SEARCH_DIRS:
+        listing = debugfs_ls(img, d or "/")
+        names = re.findall(r"init\.environ\.rc", listing)
+        print(f"environ: ls {d or '/'} -> {'init.environ.rc present' if names else 'no init.environ.rc'}")
+        if not names:
+            continue
+        cand = f"{d}/init.environ.rc"
         raw = debugfs_cat(img, cand)
         if raw is None:
-            print(f"environ: {cand} absent in {img}", file=sys.stderr)
+            print(f"environ: {cand} listed but cat failed")
             continue
         text = raw.decode("utf-8", errors="replace")
         patched, ok = patch_environ(text)
         if not ok:
-            print(f"environ: {cand} present but has no BOOTCLASSPATH line",
-                  file=sys.stderr)
+            print(f"environ: {cand} present but has no BOOTCLASSPATH line; "
+                  f"first lines: {text.splitlines()[:5]}")
             continue
         found[cand] = patched
         print(f"environ: {cand} found in {img}, BOOTCLASSPATH patched "
-              f"with {SEM_STUB_CP}", file=sys.stderr)
+              f"with {SEM_STUB_CP}")
     if not found:
-        print(f"environ: image root listing:\n{debugfs_ls(img, '/')}", file=sys.stderr)
+        print(f"environ: image root listing:\n{debugfs_ls(img, '/')}")
+        print(f"environ: /etc/init/hw listing:\n{debugfs_ls(img, '/etc/init/hw')}")
         print(f"environ: /system/etc/init/hw listing:\n"
-              f"{debugfs_ls(img, '/system/etc/init/hw')}", file=sys.stderr)
+              f"{debugfs_ls(img, '/system/etc/init/hw')}")
         errors.append(f"no patchable init.environ.rc in {img} "
-                      f"(tried {', '.join(ENVIRON_CANDIDATES)})")
+                      f"(searched {', '.join(d or '/' for d in ENVIRON_SEARCH_DIRS)})")
         return staged, errors
 
-    # Stage each patched source at its mirror path. When only one source
-    # exists, mirror the same patched content to the other candidate path
-    # too: which of the two init actually reads is image-dependent, and a
-    # patched copy at the unused path is harmless.
-    targets = {}
-    for cand, patched in found.items():
-        targets[cand] = patched
-    if len(found) == 1:
-        only = next(iter(found.values()))
-        for cand in ENVIRON_CANDIDATES:
-            targets.setdefault(cand, only)
-    for cand in ENVIRON_CANDIDATES:
-        if cand not in targets:
-            continue
+    # Stage patched content at BOTH container mirror paths: which one
+    # init reads depends on the image layout, and a patched copy at the
+    # unused path is harmless. Prefer a source whose image path already
+    # matches a mirror; otherwise use the first found.
+    chosen = None
+    for cand in ENVIRON_MIRRORS:
+        if cand in found:
+            chosen = found[cand]
+            break
+    if chosen is None:
+        chosen = next(iter(found.values()))
+    print(f"environ: staging patched init.environ.rc to mirrors "
+          f"{ENVIRON_MIRRORS} (sources found: {sorted(found)})")
+    for cand in ENVIRON_MIRRORS:
         dst = overlay / cand.lstrip("/")
         if not check:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(targets[cand])
+            dst.write_text(chosen)
             if SEM_STUB_CP not in dst.read_text():
                 errors.append(f"staged {dst} does not contain {SEM_STUB_CP}")
                 continue
@@ -294,7 +312,7 @@ def main():
     for s in staged:
         print(f"STAGE {s}")
     for m in missing:
-        print(f"MISSING {m}", file=sys.stderr)
+        print(f"MISSING {m}")
     print(f"staged={len(staged)} missing={len(missing)} check={args.check}")
     return 1 if missing else 0
 
