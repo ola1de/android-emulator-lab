@@ -710,6 +710,8 @@ wait_android() { # $1 profile
       ADB_TARGET="127.0.0.1:$ADB_PORT"; break
     fi
     if ssh_up; then
+      local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
+      [ "$bc" = "1" ] && log "[$prof] Android boot_completed=1 via ssh (adb tunnel next)"
       local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
       if [ -n "${wip:-}" ]; then
         sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" 2>/dev/null || true
