@@ -789,10 +789,30 @@ waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
 waydroid shell -- sh -c 'ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp' 2>&1 | head -30
 wip=$(waydroid status 2>/dev/null | grep -i "IP address" | awk '{print $NF}')
 echo "container ip: ${wip:-unknown}"
+waydroid shell -- ip addr show eth0 2>&1 | head -20
+waydroid shell -- sh -c 'cat /proc/net/tcp6 2>/dev/null | grep -i 15B3; cat /proc/net/tcp 2>/dev/null | grep -i 15B3' 2>&1
 if [ -n "$wip" ]; then
-  (exec 3<>"/dev/tcp/$wip/5555") 2>/dev/null && echo "guest->container tcp 5555: OPEN" || echo "guest->container tcp 5555: CLOSED/REFUSED"
+  # NOTE: guest scripts run under dash (sh), which has no /dev/tcp;
+  # use bash explicitly or the probe always reports refused.
+  bash -c "exec 3<>/dev/tcp/$wip/5555" 2>/dev/null && echo "guest->container tcp4 5555: OPEN" || echo "guest->container tcp4 5555: CLOSED/REFUSED"
   ping -c1 -W2 "$wip" 2>&1 | tail -2
 fi
+wip6=$(waydroid shell -- sh -c 'ip -6 addr show eth0 scope global 2>/dev/null | grep inet6 | head -1' 2>/dev/null | awk '{print $2}' | cut -d/ -f1)
+[ -z "$wip6" ] && wip6=$(waydroid shell -- sh -c 'ip -6 addr show eth0 scope link 2>/dev/null | grep inet6 | head -1' 2>/dev/null | awk '{print $2}' | cut -d/ -f1)
+echo "container ip6: ${wip6:-none}"
+if [ -n "$wip6" ]; then
+  case "$wip6" in fe80:*) t6="$wip6%waydroid0";; *) t6="$wip6";; esac
+  bash -c "exec 3<>/dev/tcp/$t6/5555" 2>/dev/null && echo "guest->container tcp6 5555 ($t6): OPEN" || echo "guest->container tcp6 5555 ($t6): CLOSED/REFUSED"
+fi
+python3 - <<'PYEOF' 2>&1
+import socket
+for cid in (2,3):
+    try:
+        sk=socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); sk.settimeout(2)
+        sk.connect((cid,5555)); print(f"guest vsock cid={cid} port 5555: OPEN"); sk.close()
+    except Exception as e:
+        print(f"guest vsock cid={cid} port 5555: FAIL {e}")
+PYEOF
 waydroid shell -- logcat -b main -d 2>&1 | grep -iE 'adbd|adb' | tail -20
 echo "preauth DONE"; exit 0
 GUESTEOF
@@ -846,6 +866,23 @@ wait_android() { # $1 profile
           } >>"$MAIN_LOG" 2>&1
         fi
         log "[$prof] adb state try $i: ${adb_state:-absent}"
+        if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ]; then
+          # adbd may listen IPv6-only (ss shows *:5555, not 0.0.0.0:5555);
+          # retry the tunnel over the container IPv6 address.
+          local wip6; wip6=$(ssh_guest 'waydroid shell -- sh -c "ip -6 addr show eth0 scope global 2>/dev/null | grep inet6 | head -1" 2>/dev/null' | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+          if [ -z "${wip6:-}" ]; then
+            wip6=$(ssh_guest 'waydroid shell -- sh -c "ip -6 addr show eth0 scope link 2>/dev/null | grep inet6 | head -1" 2>/dev/null' | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
+            [ -n "${wip6:-}" ] && wip6="$wip6%waydroid0"
+          fi
+          if [ -n "${wip6:-}" ]; then
+            log "[$prof] adb offline on IPv4; trying IPv6 tunnel to [$wip6]:5555 (try $i)"
+            pkill -f "5556:" 2>/dev/null || true; sleep 1
+            sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:[$wip6]:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
+            sleep 2; adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+            adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
+            log "[$prof] adb state after IPv6 tunnel (try $i): ${adb_state:-absent}"
+          fi
+        fi
         if adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
       fi
     fi
