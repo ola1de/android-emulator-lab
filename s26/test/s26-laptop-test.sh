@@ -184,9 +184,11 @@ n=10
 for pkg in $APPS; do
   INST=$("$ADB" shell pm path "$pkg" 2>/dev/null | tr -d '\r')
   if [ -z "$INST" ]; then echo "APP $pkg NOT_INSTALLED" >> "$LOG"; continue; fi
-  for perm in android.permission.POST_NOTIFICATIONS android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.CALL_PHONE android.permission.READ_CALL_LOG android.permission.WRITE_CALL_LOG android.permission.READ_SMS android.permission.SEND_SMS android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.READ_PHONE_STATE android.permission.BODY_SENSORS android.permission.ACTIVITY_RECOGNITION android.permission.BLUETOOTH_CONNECT android.permission.NEARBY_WIFI_DEVICES android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR; do
+  for perm in android.permission.POST_NOTIFICATIONS android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.READ_MEDIA_VISUAL_USER_SELECTED android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.CALL_PHONE android.permission.READ_CALL_LOG android.permission.WRITE_CALL_LOG android.permission.READ_SMS android.permission.SEND_SMS android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.READ_PHONE_STATE android.permission.BODY_SENSORS android.permission.ACTIVITY_RECOGNITION android.permission.BLUETOOTH_CONNECT android.permission.NEARBY_WIFI_DEVICES android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR; do
     "$ADB" shell pm grant "$pkg" "$perm" >/dev/null 2>&1 || true
   done
+  "$ADB" shell appops set "$pkg" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
+  "$ADB" shell appops set "$pkg" READ_MEDIA_VISUAL_USER_SELECTED allow >/dev/null 2>&1 || true
   "$ADB" shell am force-stop "$pkg" 2>/dev/null
   "$ADB" logcat -c 2>/dev/null
   wake
