@@ -810,7 +810,7 @@ EOF
         # e2fsprogs; install it in the build container if absent.
         command -v debugfs >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq e2fsprogs; } \
             || die "debugfs (e2fsprogs) unavailable; cannot patch init.environ.rc"
-        python3 "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
+        python3 -u "${CONFIG_DIR}/usr/local/bin/s26-stage-overlay" \
             --bundle "$BUNDLE_DIR" \
             --overlay config/includes.chroot/var/lib/waydroid/overlay \
             --system-img "${imgdir}/system.img" \
