@@ -63,18 +63,25 @@ provision() {
   "$ADB" shell settings put global force_resizable_activities 1
   "$ADB" shell settings put system screen_off_timeout 1800000
   "$ADB" shell svc power stayon true 2>/dev/null || true
+  "$ADB" shell settings put secure lockscreen.disabled 1 2>/dev/null || true
+  "$ADB" shell cmd locksettings set-disabled true 2>/dev/null || true
   # Setup wizard grabs HOME on first boot and blocks the launcher (run51).
   "$ADB" shell pm disable com.sec.android.app.SecSetupWizard >/dev/null 2>&1 || true
-  "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity 2>/dev/null || true
+  "$ADB" shell cmd package set-home-activity com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity >> "$LOG" 2>&1 || true
+  echo "HOME resolves to:" >> "$LOG"
+  "$ADB" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME >> "$LOG" 2>&1 || true
 }
 wake() {
   # Wake + dismiss keyguard. Run51 shots after 01-home were black: the
   # framework restart in seed_wallpaper left the display off and HOME
-  # keyevents do not wake it.
+  # keyevents do not wake it. Run52 lockscreen survived one swipe.
   "$ADB" shell input keyevent 224 2>/dev/null || true
   sleep 1
   "$ADB" shell wm dismiss-keyguard 2>/dev/null || true
-  "$ADB" shell input swipe 960 900 960 300 250 2>/dev/null || true
+  "$ADB" shell input swipe 960 1050 960 150 250 2>/dev/null || true
+  sleep 1
+  "$ADB" shell input swipe 960 1050 960 150 250 2>/dev/null || true
+  "$ADB" shell input keyevent 82 2>/dev/null || true
   sleep 2
 }
 
