@@ -247,6 +247,16 @@ EXTRA_FIELDS = {
         ".field public static final SEM_PLATFORM_INT:I = 0x27100",
         ".field public static final SEM_FIRST_SDK_INT:I = 0x24",
     ],
+    # Samsung all-users handle alias (run 50819091221: HoneyBoard
+    # FATAL NoSuchFieldError UserHandle.SEM_ALL after the priv-app
+    # placement fixed WRITE_SECURE_SETTINGS). HoneyBoard passes
+    # SEM_ALL to Context.sendBroadcastAsUser; AOSP UserHandle.ALL
+    # (USER_ALL=-1) is the equivalent all-users handle.
+    # patch_framework assigns SEM_ALL=ALL in UserHandle.<clinit>
+    # immediately after ALL is created.
+    "Landroid/os/UserHandle;": [
+        ".field public static final SEM_ALL:Landroid/os/UserHandle;",
+    ],
 }
 
 
