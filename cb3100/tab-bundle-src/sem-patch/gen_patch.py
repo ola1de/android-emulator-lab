@@ -272,6 +272,7 @@ def main():
         okey = f"{cls}->{name}{proto}"
         if okey in OVERRIDES:
             nlocals, body = OVERRIDES[okey]
+            body = body.replace("{{", "{").replace("}}", "}")
         else:
             nlocals, body = default_body(ret)
         flags = "public static" if is_static else "public"
