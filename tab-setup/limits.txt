@@ -1,0 +1,28 @@
+Please read this once — honest limits
+
+This installer puts a Galaxy Tab S12 Ultra on your laptop. It runs real
+Android 17 with genuine Tab S12 Ultra (SM-X946B) software: One UI Home,
+Gallery, My Files, Settings, Calendar, Clock, Calculator and more, with
+DeX desktop windowing in desktop mode. Your real phone is not touched.
+
+A few tablet things cannot exist on laptop hardware:
+
+- No SIM, no real calls or SMS. The Phone app opens and works as an app,
+  but calls are simulated only.
+- No Samsung Wallet / Samsung Pay, no Secure Folder, no Knox. Those need
+  Samsung's secure hardware, which a laptop does not have.
+- Galaxy AI features that need the Tab's chip will be missing or limited.
+  Everyday One UI features work.
+- Camera: your laptop webcam becomes the Tab's main (back) camera. Samsung
+  camera effects that need the Tab's image chip will be limited.
+- Bluetooth: pair headphones and keyboards in Windows first; pairing new
+  devices from inside Android is not supported.
+- WhatsApp: keep your main WhatsApp on your real phone and link this Tab
+  as a companion device if you want it here. Do not move your main number
+  onto the emulator.
+
+First launch takes a few minutes while the Tab prepares itself (one time
+only). After that it starts like a normal app.
+
+Built by Omotoso Omotayo Olawande — https://github.com/ola1de
+For tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
