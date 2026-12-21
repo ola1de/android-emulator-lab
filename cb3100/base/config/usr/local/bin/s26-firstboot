@@ -16,9 +16,32 @@ set -u
 
 STATE=/var/lib/s26
 MARKER="$STATE/firstboot-done"
-mkdir -p "$STATE" 2>/dev/null || true
 
 log() { echo "[s26-firstboot] $*"; }
+
+# Single-instance lock. This script is invoked from TWO places: the
+# s26-firstboot systemd unit (multi-user safety net) and s26-session
+# inside cage. Run 50748974142: both instances ran concurrently —
+# their stage-overlay writes raced (BadZipFile on framework.jar
+# verification) and one instance's `waydroid session stop` froze the
+# container while the other sat in an untimed `waydroid shell
+# getprop` poll, so provisioning never ran and HOME stayed on the
+# LineageOS setup wizard. Serialize: the second instance waits for
+# the lock, then sees the done marker and exits fast. The lock file
+# path is fixed (not XDG_RUNTIME_DIR) so the systemd instance (no
+# runtime dir) and the session instance share it; both run as s26.
+exec 9>/tmp/s26-firstboot.lock
+if ! flock -w 1800 9; then
+    log "another s26-firstboot instance held the lock for 30min; exiting"
+    exit 0
+fi
+log "instance lock acquired (pid $$)"
+
+# State dir must be writable by s26 (marker + provision log live
+# here); the image ships it root-owned, so fix ownership via sudo.
+sudo -n mkdir -p "$STATE" 2>/dev/null || mkdir -p "$STATE" 2>/dev/null || true
+sudo -n chown s26:s26 "$STATE" 2>/dev/null || true
+log "state dir: $(ls -ld "$STATE" 2>&1)"
 
 # Edition (private|open): tab.version on the kernel command line drives
 # the edition note (legacy s26.version still accepted); the baked
@@ -118,17 +141,26 @@ fi  # NOTE_ONLY=0: init + overlay + props
 # In NOTE_ONLY mode this still runs: s26-provision pushes the edition
 # note for this edition and sets its marker, then firstboot exits fast
 # on later boots.
-if waydroid session start >/dev/null 2>&1; then
+# Every waydroid call here is timeout-wrapped: an untimed
+# `waydroid shell` against a frozen container blocks forever
+# (run 50748974142: firstboot stuck >35min after props, provision
+# never ran). Session start gets a generous but finite budget.
+log "starting waydroid session (timeout 240s)"
+timeout 240 waydroid session start >/dev/null 2>&1
+SESSION_RC=$?
+log "waydroid session start rc=$SESSION_RC"
+if [ "$SESSION_RC" = "0" ]; then
     booted=0
     # First boot (dexopt of the Tab app set) takes minutes on slow PCs;
     # 60s was too short and provisioning silently deferred forever on
     # single-boot lab profiles. Wait up to 10 minutes.
     for i in $(seq 1 200); do
-        if waydroid shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+        if timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
             booted=1; break
         fi
         sleep 3
     done
+    log "boot_completed wait done: booted=$booted after $i polls"
     if [ "$booted" = "1" ]; then
         # Refine display size from the live compositor mode when available.
         if command -v wlr-randr >/dev/null 2>&1; then
@@ -140,14 +172,22 @@ if waydroid session start >/dev/null 2>&1; then
                 waydroid prop set persist.waydroid.height "$H" 2>/dev/null || true
             fi
         fi
-        /usr/local/bin/s26-provision || log "s26-provision reported problems"
-        touch "$MARKER" 2>/dev/null || true
+        log "running s26-provision"
+        timeout 1800 /usr/local/bin/s26-provision
+        PROV_RC=$?
+        log "s26-provision rc=$PROV_RC"
+        if touch "$MARKER" 2>/dev/null; then
+            log "firstboot-done marker written"
+        else
+            log "FAILED to write firstboot-done marker (state dir: $(ls -ld "$STATE" 2>&1))"
+        fi
     else
         log "Android did not reach boot_completed; provisioning deferred to next boot"
     fi
-    waydroid session stop >/dev/null 2>&1 || true
+    timeout 60 waydroid session stop >/dev/null 2>&1 || true
+    log "waydroid session stopped"
 else
-    log "waydroid session start failed; will retry next boot"
+    log "waydroid session start failed (rc=$SESSION_RC); will retry next boot"
 fi
 
 log "done"
