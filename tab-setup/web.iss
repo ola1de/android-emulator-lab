@@ -33,9 +33,6 @@ MinVersion=10.0
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
-[Files]
-Source: "7za.exe"; DestDir: "{tmp}"; Flags: dontcopy
-
 [Icons]
 Name: "{autodesktop}\Galaxy Tab (Desktop)"; Filename: "{app}\GalaxyTab.bat"; Parameters: "desktop"; WorkingDir: "{app}"; IconFilename: "{app}\emulator\emulator.exe"; Comment: "Open the Galaxy Tab as a desktop (DeX windows)"
 Name: "{autodesktop}\Galaxy Tab (Tablet)"; Filename: "{app}\GalaxyTab.bat"; Parameters: "tablet"; WorkingDir: "{app}"; IconFilename: "{app}\emulator\emulator.exe"; Comment: "Open the Galaxy Tab as a tablet"
