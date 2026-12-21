@@ -233,6 +233,20 @@ EXTRA_FIELDS = {
     "Landroid/graphics/Bitmap;": [
         ".field private semTag:Ljava/lang/Object;",
     ],
+    # Samsung version fields on Build$VERSION (run 50748974142:
+    # HoneyBoard FATAL NoSuchFieldError SEM_INT; bundle-wide dexdump
+    # shows SEM_INT / SEM_PLATFORM_INT / SEM_FIRST_SDK_INT referenced
+    # by 20+ APKs). Values follow Samsung's encoding for the Tab base
+    # (One UI 9.0 / Android 16): SEM_INT 900000 = One UI 9.0,
+    # SEM_PLATFORM_INT 160000 = Android 16 platform,
+    # SEM_FIRST_SDK_INT 36 = first shipped SDK (API 36). These are
+    # honest approximations for feature gating, not Samsung firmware
+    # values read from a real SM-X946B.
+    "Landroid/os/Build$VERSION;": [
+        ".field public static final SEM_INT:I = 0xdbba0",
+        ".field public static final SEM_PLATFORM_INT:I = 0x27100",
+        ".field public static final SEM_FIRST_SDK_INT:I = 0x24",
+    ],
 }
 
 
