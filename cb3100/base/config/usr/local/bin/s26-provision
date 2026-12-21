@@ -119,6 +119,7 @@ PYEOF
 fi
 [ -n "$HOME_PKG" ] || HOME_PKG="${TAB_HOME_PACKAGE:-com.sec.android.app.launcher}"
 echo "home package candidate: $HOME_PKG"
+HOME_OK=0
 # Every step logs its raw output + rc: run 50748974142 left no
 # evidence at all for why HOME stayed on the setup wizard (the old
 # code discarded stderr and never recorded the role-add result).
@@ -169,6 +170,8 @@ if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
     echo "top activity after HOME keyevent: $(ws dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')"
     echo "launcher pid: $(ws pidof "$HOME_PKG" 2>/dev/null | tr -d '\r')"
     echo "HOME holders final: $(holders)"
+    [ "$(holders | head -1)" = "$HOME_PKG" ] && HOME_OK=1
+    echo "HOME_OK=$HOME_OK"
 else
     echo "home package $HOME_PKG not installed; HOME left as-is"
 fi
@@ -247,5 +250,11 @@ fi
 
 # Best-effort operator copy in /var/log (primary log already
 # persists at /var/lib/s26/provision.log).
-echo "== s26-provision done =="
+echo "== s26-provision done (HOME_OK=${HOME_OK:-0}) =="
 sudo -n cp "$LOG" /var/log/s26-provision.log 2>/dev/null || true
+# Nonzero exit when HOME did not land on the Tab launcher:
+# s26-firstboot withholds the firstboot-done marker so the next
+# boot retries provisioning instead of stranding the user on the
+# LineageOS setup wizard.
+[ "${HOME_OK:-0}" = "1" ] || exit 1
+exit 0
