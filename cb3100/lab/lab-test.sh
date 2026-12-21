@@ -378,7 +378,7 @@ serial_has() { grep -qiE "$1" "$SERIAL_LOG" 2>/dev/null; }
 ssh_try() { # user pass cmd...
   local u="$1" p="$2"; shift 2
   sshpass -p "$p" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ConnectTimeout=8 -p "$SSH_PORT" "$u@127.0.0.1" "$@" 2>/dev/null
+    -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$SSH_PORT" "$u@127.0.0.1" "$@" 2>/dev/null
 }
 ssh_guest() {
   if [ -n "$SSH_USER_USED" ]; then ssh_try "$SSH_USER_USED" "$SSH_PASS_USED" "$@"; return $?; fi
@@ -393,11 +393,11 @@ ssh_up() { ssh_guest true; }
 ssh_sudo() { ssh_guest "sudo -n $1" || ssh_guest "echo $SSH_PASS_USED | sudo -S $1"; }
 GUEST_ADB_SERIAL=""
 adb_shell() {
-  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "adb -s $GUEST_ADB_SERIAL shell $*" 2>/dev/null | tr -d '\r'
+  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 30 adb -s $GUEST_ADB_SERIAL shell $*" 2>/dev/null | tr -d '\r'
   else adb -s "$ADB_TARGET" shell "$@" 2>/dev/null; fi
 }
 adb_logcat() {
-  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "adb -s $GUEST_ADB_SERIAL logcat $*" 2>/dev/null | tr -d '\r'
+  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 60 adb -s $GUEST_ADB_SERIAL logcat $*" 2>/dev/null | tr -d '\r'
   else adb -s "$ADB_TARGET" logcat "$@" 2>/dev/null; fi
 }
 adb_install() { # $1 runner-side apk path
@@ -407,7 +407,7 @@ adb_install() { # $1 runner-side apk path
 }
 adb_screencap() {
   if [ "$ADB_TARGET" = "guest" ]; then
-    ssh_sudo "adb -s $GUEST_ADB_SERIAL shell screencap -p /sdcard/cb3100-shot.png >/dev/null 2>&1; adb -s $GUEST_ADB_SERIAL pull /sdcard/cb3100-shot.png /tmp/cb3100-shot.png >/dev/null 2>&1; cat /tmp/cb3100-shot.png" > "$SHOTS/$1.png" 2>/dev/null || true
+    ssh_sudo "timeout 30 adb -s $GUEST_ADB_SERIAL shell screencap -p /sdcard/cb3100-shot.png >/dev/null 2>&1; timeout 30 adb -s $GUEST_ADB_SERIAL pull /sdcard/cb3100-shot.png /tmp/cb3100-shot.png >/dev/null 2>&1; cat /tmp/cb3100-shot.png" > "$SHOTS/$1.png" 2>/dev/null || true
   else
     adb -s "$ADB_TARGET" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
   fi
@@ -905,6 +905,11 @@ if command -v adb >/dev/null 2>&1; then
   timeout 15 adb connect "127.0.0.1:5555" 2>&1
   adb devices 2>&1
   timeout 15 adb -s "${wip:-192.168.240.112}:5555" shell id 2>&1
+  sleep 5
+  adb disconnect "${wip:-192.168.240.112}:5555" >/dev/null 2>&1 || true
+  timeout 15 adb connect "${wip:-192.168.240.112}:5555" 2>&1
+  adb devices 2>&1
+  timeout 15 adb -s "${wip:-192.168.240.112}:5555" shell id 2>&1
   timeout 15 adb -s "vsock:2:5555" shell id 2>&1
   [ -n "${VSOCK_CID:-}" ] && timeout 15 adb -s "vsock:$VSOCK_CID:5555" shell id 2>&1
   timeout 15 adb -s "127.0.0.1:5555" shell id 2>&1
@@ -954,7 +959,8 @@ wait_android() { # $1 profile [$2 max tries]
       if [ -n "${wip:-}" ]; then
         sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
         sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no listener on runner 5556 after tunnel create (try $i)" >>"$MAIN_LOG"
-        adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+        adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true
+        timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
         adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
         if [ $((i % 3)) -eq 0 ] || [ "$i" -le 3 ]; then
           {
@@ -978,7 +984,7 @@ wait_android() { # $1 profile [$2 max tries]
             log "[$prof] adb offline on IPv4; trying IPv6 tunnel to [$wip6]:5555 (try $i)"
             pkill -f "5556:" 2>/dev/null || true; sleep 1
             sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:[$wip6]:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
-            sleep 2; adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+            sleep 2; adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true; timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
             adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
             log "[$prof] adb state after IPv6 tunnel (try $i): ${adb_state:-absent}"
           fi
@@ -991,28 +997,31 @@ wait_android() { # $1 profile [$2 max tries]
           adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true
           sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes -fN -L "5556:127.0.0.1:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
           sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no 5556 listener after bridge tunnel (try $i)" >>"$MAIN_LOG"
-          adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
+          timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
           adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
           log "[$prof] adb state after vsock-bridge tunnel (try $i): ${adb_state:-absent}"
-          { adb devices 2>&1; adb -s "127.0.0.1:5556" shell id 2>&1; } >>"$MAIN_LOG" 2>&1
+          { adb devices 2>&1; timeout 15 adb -s "127.0.0.1:5556" shell id 2>&1; } >>"$MAIN_LOG" 2>&1
         fi
-        if adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
-        if [ "$preauth_tries" -ge 1 ] && [ $((i % 3)) -eq 0 ] && [ "$adb_state" != "device" ]; then
-          # Guest-adb fallback: runner tunnel may be the broken hop while
-          # guest adb reaches adbd directly (tcp4/vsock proven OPEN).
-          local gdevs gid gserial
-          gdevs=$(ssh_sudo "adb devices" 2>/dev/null | tr -d '\r')
-          gserial=$(printf '%s\n' "$gdevs" | awk '$2=="device"{print $1; exit}')
-          if [ -n "${gserial:-}" ]; then
-            gid=$(ssh_sudo "adb -s $gserial shell id" 2>/dev/null | tr -d '\r' | head -1)
-            log "[$prof] guest-adb candidate $gserial shell id: ${gid:-empty} (try $i)"
-            if printf '%s' "$gid" | grep -q 'uid='; then
-              if ssh_sudo "adb -s $gserial shell getprop sys.boot_completed" 2>/dev/null | tr -d '\r' | grep -q 1; then
-                ADB_TARGET="guest"; GUEST_ADB_SERIAL="$gserial"
-                jsetp "$prof" adb_route "guest-adb ($gserial; runner tunnel offline, guest adb device + shell id proven)"
-                log "[$prof] guest-adb route proven: $gserial device, shell id ok"
-                break
-              fi
+        if timeout 15 adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
+        if [ "$preauth_tries" -ge 1 ] && [ $((i % 2)) -eq 0 ] && [ "$adb_state" != "device" ]; then
+          # Guest-adb fallback (run 50674060559: guest adb tcp4 reached
+          # state=device while the runner ssh-tunnel handshake dies in
+          # adbd "connection terminated: read failed"). Fresh
+          # disconnect/connect per check; EVERY guest adb call is
+          # timeout-wrapped — a wedged transport after an adbd restart
+          # blocks `adb shell` forever otherwise (that hang burned
+          # run 50674060559 to the 350-min step timeout).
+          local gserial gid
+          gserial="${wip}:5555"
+          ssh_sudo "adb disconnect $gserial >/dev/null 2>&1; timeout 15 adb connect $gserial; adb devices" >>"$MAIN_LOG" 2>&1 || true
+          gid=$(ssh_sudo "timeout 20 adb -s $gserial shell id" 2>/dev/null | tr -d '\r' | head -1)
+          log "[$prof] guest-adb $gserial shell id: ${gid:-empty} (try $i)"
+          if printf '%s' "$gid" | grep -q 'uid='; then
+            if ssh_sudo "timeout 20 adb -s $gserial shell getprop sys.boot_completed" 2>/dev/null | tr -d '\r' | grep -q 1; then
+              ADB_TARGET="guest"; GUEST_ADB_SERIAL="$gserial"
+              jsetp "$prof" adb_route "guest-adb ($gserial; runner tunnel offline, guest adb device + shell id proven)"
+              log "[$prof] guest-adb route proven: $gserial device, shell id ok"
+              break
             fi
           fi
         fi
