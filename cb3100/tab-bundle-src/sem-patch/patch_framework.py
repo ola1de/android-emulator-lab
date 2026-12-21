@@ -25,7 +25,8 @@ BAKSMALI = "com.android.tools.smali.baksmali.Main"
 SMALI = "com.android.tools.smali.smali.Main"
 MARKERS = [b"semGetMyUserId", b"semIsResumed", b"semGetCurrentUser",
            b"SemMultiWindowManager", b"SemSystemProperties",
-           b"semDesktopModeEnabled"]
+           b"semDesktopModeEnabled", b"SEM_INT", b"SEM_PLATFORM_INT",
+           b"SemPersonaManager"]
 
 
 def run(cmd):
