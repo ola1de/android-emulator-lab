@@ -68,10 +68,10 @@ begin
     Lines := Lines + '[?] Could not read free disk space on C:. The Tab needs at least 22 GB free (35 GB is comfortable).' + #13#10;
 
   RamS := RunPS('[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)');
-  RamGB := StrToFloatDef(RamS, -1);
+  RamGB := StrToIntDef(Copy(RamS, 1, Pos('.', RamS + '.') - 1), -1);
   if RamGB > 0 then
   begin
-    if RamGB >= 7.5 then
+    if RamGB >= 8 then
       Lines := Lines + '[OK] Memory (RAM): ' + RamS + ' GB.' + #13#10
     else
       Lines := Lines + '[CAREFUL] Memory (RAM): ' + RamS + ' GB. The Tab uses 4 GB while it runs; 8 GB total or more works best.' + #13#10;
