@@ -5,6 +5,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -51,6 +53,26 @@ jobs:
           [ -f s26/base/x86_64-37.0_r08.zip ] || curl -sL -o s26/base/x86_64-37.0_r08.zip https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip
           cd s26 && { bash build-laptop-image.sh > build.log 2>&1 || { tail -n 80 build.log; exit 1; }; } && tail -n 30 build.log
           ls -lh build/out/system-images/android-37.0/google_apis/x86_64/
+      - name: Publish update image to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd s26/build/out/system-images/android-37.0/google_apis/x86_64
+          python3 - <<'PY'
+          import zipfile, pathlib
+          out = pathlib.Path('/tmp/tab-system-image-2026.12.21-1.zip')
+          files = [p for p in pathlib.Path('.').rglob('*') if p.is_file()]
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+              for p in files: z.write(p, p.as_posix())
+          print(out, out.stat().st_size, 'bytes', len(files), 'files')
+          PY
+          cd /tmp
+          sha256sum tab-system-image-2026.12.21-1.zip | tee image-sha256.txt
+          split -b 400M -d tab-system-image-2026.12.21-1.zip tab-system-image-2026.12.21-1.zip.part
+          ls -la tab-system-image-2026.12.21-1.zip.part*
+          gh release upload s26-laptop-v2026.12.21-1 tab-system-image-2026.12.21-1.zip.part* --clobber --repo ola1de/android-emulator-lab
+          gh release view s26-laptop-v2026.12.21-1 --repo ola1de/android-emulator-lab --json assets --jq '.assets[].name'
+          cat image-sha256.txt
       - name: Install image + create AVD
         run: |
           IMG=$ANDROID_HOME/system-images/android-37.0/google_apis/x86_64
