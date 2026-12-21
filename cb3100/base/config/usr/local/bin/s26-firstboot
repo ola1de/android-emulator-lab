@@ -150,24 +150,27 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     log "done"
     exit 0
 fi
-# `waydroid session start` blocks until the session is ready, which
-# on first boot includes container start + boot-image regeneration
-# (run 50770752961: still blocked at 240s while Android reached
-# boot_completed at ~140s; killing the client froze the container
-# and provisioning was abandoned). Start it in the background and
-# poll boot_completed independently; every poll is timeout-wrapped
-# (an untimed waydroid shell against a frozen container blocks
-# forever, run 50748974142).
-log "starting waydroid session (background)"
-waydroid session start >/dev/null 2>&1 &
-log "waydroid session start launched (pid $!)"
+# `waydroid session start` blocks until the session is ready,
+# which on first boot includes container start + boot-image
+# regeneration (run 50770752961: blocked >240s; run 50795793372:
+# a backgrounded session-start client exited at session-ready and
+# the session stopped/froze, after which s26-user waydroid shell
+# polls failed against the frozen container). Foreground with a
+# 900s budget is the proven form; the boot poll below is ground
+# truth regardless of session-start rc. Polls use the root shell
+# form (sudo -n waydroid shell, allowed by sudoers): root attach
+# answers even while the container is frozen, s26-user shell does
+# not (run 50795793372 lab polls vs session polls).
+log "starting waydroid session (foreground, timeout 900s)"
+timeout 900 waydroid session start >/dev/null 2>&1
+log "waydroid session start rc=$?"
 if true; then
     booted=0
     # First boot (dexopt of the Tab app set) takes minutes on slow PCs;
     # 60s was too short and provisioning silently deferred forever on
     # single-boot lab profiles. Wait up to 15 minutes.
     for i in $(seq 1 300); do
-        if timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+        if sudo -n timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
             booted=1; break
         fi
         sleep 3
