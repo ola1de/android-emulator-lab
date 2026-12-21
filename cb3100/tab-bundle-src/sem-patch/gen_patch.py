@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Generate the Samsung sem* framework-method patch spec.
+
+Reads sem-surface.txt (dexdump invoke/field refs to Samsung sem* members
+on AOSP android.* classes, harvested from every bundle APK) and emits a
+JSON spec: per class, fields to add and smali method blocks to append.
+
+Bodies: honest defaults (no-op / 0 / false / null) except the OVERRIDES
+below, which delegate to the closest AOSP equivalent where one exists.
+These stubs restore *linkage* so Samsung apps run; Samsung-only features
+(pop-over windows, DLNA, fine volume, CSC gating) stay inert.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SURFACE = HERE / "sem-surface.txt"
+
+INVOKE_RE = re.compile(
+    r"^invoke-(static|virtual|super|interface|direct)\s+"
+    r"(L[^;]+;)\.([A-Za-z0-9_$]+):(\([^)]*\)\S+)$")
+FIELD_RE = re.compile(
+    r"^[is][gp]ut\S*\s+\S+,\s*(L[^;]+;)\.([A-Za-z0-9_$]+):(\S+)$")
+
+UID_MATH = """    invoke-static {{}}, Landroid/os/{cls};->{m}()I
+    move-result v0
+    const v1, 0x186a0
+    div-int/2addr v0, v1
+    return v0"""
+
+# key: "Lclass;->name(proto)ret" -> (locals, body)
+OVERRIDES = {
+    "Landroid/os/UserHandle;->semGetMyUserId()I": (2, UID_MATH.format(cls="Process", m="myUid")),
+    "Landroid/os/UserHandle;->semGetCallingUserId()I": (2, UID_MATH.format(cls="Binder", m="getCallingUid")),
+    "Landroid/os/UserHandle;->semGetUserId(I)I": (2, """    move v0, p0
+    const v1, 0x186a0
+    div-int/2addr v0, v1
+    return v0"""),
+    "Landroid/os/UserHandle;->semOf(I)Landroid/os/UserHandle;": (1, """    invoke-static {{p0}}, Landroid/os/UserHandle;->of(I)Landroid/os/UserHandle;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/os/UserHandle;->semGetIdentifier()I": (1, """    invoke-virtual {{p0}}, Landroid/os/UserHandle;->getIdentifier()I
+    move-result v0
+    return v0"""),
+    "Landroid/app/ActivityManager;->semGetCurrentUser()I": (2, UID_MATH.format(cls="Process", m="myUid")),
+    "Landroid/app/ActivityManager;->semForceStopPackage(Ljava/lang/String;)V": (0, """    invoke-virtual {{p0, p1}}, Landroid/app/ActivityManager;->forceStopPackage(Ljava/lang/String;)V
+    return-void"""),
+    "Landroid/app/ActivityManager;->semRemoveTask(II)Z": (1, """    invoke-virtual {{p0, p1}}, Landroid/app/ActivityManager;->removeTask(I)Z
+    move-result v0
+    return v0"""),
+    "Landroid/app/Activity;->semIsResumed()Z": (1, """    const/4 v0, 0x1
+    return v0"""),
+    "Landroid/app/Activity;->semOverridePendingTransition(II)V": (0, """    invoke-virtual {{p0, p1, p2}}, Landroid/app/Activity;->overridePendingTransition(II)V
+    return-void"""),
+    "Landroid/app/ActivityOptions;->semSetPopOverOptions([I[I[Landroid/graphics/Point;[I)Landroid/app/ActivityOptions;": (0, """    return-object p0"""),
+    "Landroid/app/ActivityOptions;->semSetChooserPopOverPosition(I)Landroid/app/ActivityOptions;": (0, """    return-object p0"""),
+    "Landroid/app/KeyguardManager;->semIsKeyguardShowingAndNotOccluded()Z": (1, """    invoke-virtual {{p0}}, Landroid/app/KeyguardManager;->isKeyguardLocked()Z
+    move-result v0
+    return v0"""),
+    "Landroid/bluetooth/BluetoothAdapter;->semIsBleEnabled()Z": (1, """    invoke-virtual {{p0}}, Landroid/bluetooth/BluetoothAdapter;->isEnabled()Z
+    move-result v0
+    return v0"""),
+    "Landroid/bluetooth/BluetoothDevice;->semGetAliasName()Ljava/lang/String;": (1, """    invoke-virtual {{p0}}, Landroid/bluetooth/BluetoothDevice;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/ClipData;->semGetItems()Ljava/util/ArrayList;": (4, """    new-instance v0, Ljava/util/ArrayList;
+    invoke-direct {{v0}}, Ljava/util/ArrayList;-><init>()V
+    invoke-virtual {{p0}}, Landroid/content/ClipData;->getItemCount()I
+    move-result v1
+    const/4 v2, 0x0
+    :sem_loop
+    if-ge v2, v1, :sem_done
+    invoke-virtual {{p0, v2}}, Landroid/content/ClipData;->getItemAt(I)Landroid/content/ClipData$Item;
+    move-result-object v3
+    invoke-virtual {{v0, v3}}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+    add-int/lit8 v2, v2, 0x1
+    goto :sem_loop
+    :sem_done
+    return-object v0"""),
+    "Landroid/content/Context;->semStartServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;": (1, """    invoke-virtual {{p0, p1}}, Landroid/content/Context;->startService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/Context;->semCreatePackageContextAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)Landroid/content/Context;": (1, """    invoke-virtual {{p0, p1, p2}}, Landroid/content/Context;->createPackageContext(Ljava/lang/String;I)Landroid/content/Context;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/ContentResolver;->semGetSyncStatusInfo(Landroid/accounts/Account;Ljava/lang/String;)Landroid/content/SemSyncStatusInfo;": (1, """    new-instance v0, Landroid/content/SemSyncStatusInfo;
+    invoke-direct {{v0}}, Landroid/content/SemSyncStatusInfo;-><init>()V
+    return-object v0"""),
+    "Landroid/content/pm/LauncherActivityInfo;->semGetBadgedIconForIconTray(I)Landroid/graphics/drawable/Drawable;": (1, """    invoke-virtual {{p0, p1}}, Landroid/content/pm/LauncherActivityInfo;->getBadgedIcon(I)Landroid/graphics/drawable/Drawable;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetActivityIconForIconTray(Landroid/content/ComponentName;I)Landroid/graphics/drawable/Drawable;": (1, """    invoke-virtual {{p0, p1}}, Landroid/content/pm/PackageManager;->getActivityIcon(Landroid/content/ComponentName;)Landroid/graphics/drawable/Drawable;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetApplicationIconForIconTray(Landroid/content/pm/ApplicationInfo;I)Landroid/graphics/drawable/Drawable;": (1, """    invoke-virtual {{p0, p1}}, Landroid/content/pm/PackageManager;->getApplicationIcon(Landroid/content/pm/ApplicationInfo;)Landroid/graphics/drawable/Drawable;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetApplicationIconForIconTray(Ljava/lang/String;I)Landroid/graphics/drawable/Drawable;": (1, """    :sem_try_start
+    invoke-virtual {{p0, p1}}, Landroid/content/pm/PackageManager;->getApplicationIcon(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;
+    move-result-object v0
+    return-object v0
+    :sem_try_end
+    .catch Landroid/content/pm/PackageManager$NameNotFoundException; {{:sem_try_start .. :sem_try_end}} :sem_catch
+    :sem_catch
+    const/4 v0, 0x0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetDrawableForIconTray(Landroid/graphics/drawable/Drawable;I)Landroid/graphics/drawable/Drawable;": (0, """    return-object p1"""),
+    "Landroid/content/pm/PackageManager;->semGetInstalledPackagesAsUser(Landroid/content/pm/PackageManager$PackageInfoFlags;I)Ljava/util/List;": (1, """    invoke-virtual {{p0, p1}}, Landroid/content/pm/PackageManager;->getInstalledPackages(Landroid/content/pm/PackageManager$PackageInfoFlags;)Ljava/util/List;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetPackageInfoAsUser(Ljava/lang/String;II)Landroid/content/pm/PackageInfo;": (1, """    :sem_try_start
+    invoke-virtual {{p0, p1, p2}}, Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+    move-result-object v0
+    return-object v0
+    :sem_try_end
+    .catch Landroid/content/pm/PackageManager$NameNotFoundException; {{:sem_try_start .. :sem_try_end}} :sem_catch
+    :sem_catch
+    const/4 v0, 0x0
+    return-object v0"""),
+    "Landroid/content/pm/PackageManager;->semGetUnsuspendablePackages([Ljava/lang/String;)[Ljava/lang/String;": (0, """    return-object p1"""),
+    "Landroid/content/pm/PackageManager;->semQueryIntentActivitiesAsUser(Landroid/content/Intent;II)Ljava/util/List;": (1, """    invoke-virtual {{p0, p1, p2}}, Landroid/content/pm/PackageManager;->queryIntentActivities(Landroid/content/Intent;I)Ljava/util/List;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/graphics/Bitmap;->semSetTag(Ljava/lang/Object;)V": (0, """    iput-object p1, p0, Landroid/graphics/Bitmap;->semTag:Ljava/lang/Object;
+    return-void"""),
+    "Landroid/graphics/Bitmap;->semGetTag()Ljava/lang/Object;": (1, """    iget-object v0, p0, Landroid/graphics/Bitmap;->semTag:Ljava/lang/Object;
+    return-object v0"""),
+    "Landroid/graphics/Typeface;->semIsDefaultFontStyle()Z": (1, """    const/4 v0, 0x1
+    return v0"""),
+    "Landroid/hardware/display/DisplayManager;->semGetWifiDisplayStatus()Landroid/hardware/display/SemWifiDisplayStatus;": (1, """    new-instance v0, Landroid/hardware/display/SemWifiDisplayStatus;
+    invoke-direct {{v0}}, Landroid/hardware/display/SemWifiDisplayStatus;-><init>()V
+    return-object v0"""),
+    "Landroid/hardware/input/InputManager;->semInjectInputEvent(Landroid/view/InputEvent;I)Z": (1, """    invoke-virtual {{p0, p1, p2}}, Landroid/hardware/input/InputManager;->injectInputEvent(Landroid/view/InputEvent;I)Z
+    move-result v0
+    return v0"""),
+    "Landroid/hardware/input/InputManager;->semGetLidState()I": (1, """    const/4 v0, -0x1
+    return v0"""),
+    "Landroid/media/AudioDeviceInfo;->semGetAddress()Ljava/lang/String;": (1, """    invoke-virtual {{p0}}, Landroid/media/AudioDeviceInfo;->getAddress()Ljava/lang/String;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/media/AudioManager;->semGetActiveStreamType()I": (1, """    const/4 v0, 0x3
+    return v0"""),
+    "Landroid/media/AudioManager;->semGetStreamType(I)I": (1, """    move v0, p0
+    return v0"""),
+    "Landroid/media/AudioManager;->semGetFineVolume(I)I": (1, """    invoke-virtual {{p0, p1}}, Landroid/media/AudioManager;->getStreamVolume(I)I
+    move-result v0
+    return v0"""),
+    "Landroid/media/AudioManager;->semGetFineVolume(Landroid/bluetooth/BluetoothDevice;I)I": (1, """    invoke-virtual {{p0, p2}}, Landroid/media/AudioManager;->getStreamVolume(I)I
+    move-result v0
+    return v0"""),
+    "Landroid/media/AudioManager;->semSetFineVolume(III)V": (1, """    const/4 v0, 0x0
+    invoke-virtual {{p0, p1, p2, v0}}, Landroid/media/AudioManager;->setStreamVolume(III)V
+    return-void"""),
+    "Landroid/media/AudioManager;->semSetFineVolume(Landroid/bluetooth/BluetoothDevice;III)V": (1, """    const/4 v0, 0x0
+    invoke-virtual {{p0, p2, p3, v0}}, Landroid/media/AudioManager;->setStreamVolume(III)V
+    return-void"""),
+    "Landroid/media/MediaPlayer;->semGetLastRenderedVideoPosition()I": (1, """    invoke-virtual {{p0}}, Landroid/media/MediaPlayer;->getCurrentPosition()I
+    move-result v0
+    return v0"""),
+    "Landroid/media/MediaPlayer;->semSeekTo(II)V": (0, """    invoke-virtual {{p0, p1}}, Landroid/media/MediaPlayer;->seekTo(I)V
+    return-void"""),
+    "Landroid/media/MediaRecorder;->semGetInputSource(I)I": (1, """    move v0, p0
+    return v0"""),
+    "Landroid/os/PowerManager;->semGoToSleep(JII)V": (0, """    invoke-virtual {{p0, p1, p2}}, Landroid/os/PowerManager;->goToSleep(J)V
+    return-void"""),
+    "Landroid/os/PowerManager;->semWakeUp(JILjava/lang/String;)V": (0, """    invoke-virtual {{p0, p1, p2}}, Landroid/os/PowerManager;->wakeUp(J)V
+    return-void"""),
+    "Landroid/os/UserManager;->semGetSemUserInfo(I)Landroid/content/pm/SemUserInfo;": (1, """    new-instance v0, Landroid/content/pm/SemUserInfo;
+    invoke-direct {{v0}}, Landroid/content/pm/SemUserInfo;-><init>()V
+    return-object v0"""),
+    "Landroid/os/UserManager;->semGetUsers()Ljava/util/List;": (1, """    invoke-virtual {{p0}}, Landroid/os/UserManager;->getUsers()Ljava/util/List;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/os/UserManager;->semIsManagedProfile()Z": (1, """    invoke-virtual {{p0}}, Landroid/os/UserManager;->isManagedProfile()Z
+    move-result v0
+    return v0"""),
+    "Landroid/os/VibrationEffect;->semCreateWaveform(IILandroid/os/VibrationEffect$SemMagnitudeType;)Landroid/os/VibrationEffect;": (3, """    int-to-long v0, p0
+    const/4 v2, -0x1
+    invoke-static {{v0, v1, v2}}, Landroid/os/VibrationEffect;->createOneShot(JI)Landroid/os/VibrationEffect;
+    move-result-object v0
+    return-object v0"""),
+    "Landroid/os/storage/StorageVolume;->semGetPath()Ljava/lang/String;": (1, """    invoke-virtual {{p0}}, Landroid/os/storage/StorageVolume;->getDirectory()Ljava/io/File;
+    move-result-object v0
+    if-eqz v0, :sem_null
+    invoke-virtual {{v0}}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :sem_null
+    const-string v0, ""
+    return-object v0"""),
+    "Landroid/telephony/PhoneNumberUtils;->semIsEmergencyNumber(ILjava/lang/String;)Z": (1, """    invoke-static {{p1}}, Landroid/telephony/PhoneNumberUtils;->isEmergencyNumber(Ljava/lang/String;)Z
+    move-result v0
+    return v0"""),
+    "Landroid/telephony/ServiceState;->semIsEmergencyOnly()Z": (1, """    invoke-virtual {{p0}}, Landroid/telephony/ServiceState;->isEmergencyOnly()Z
+    move-result v0
+    return v0"""),
+    "Landroid/telephony/TelephonyManager;->semGetCallState(I)I": (1, """    invoke-virtual {{p0}}, Landroid/telephony/TelephonyManager;->getCallState()I
+    move-result v0
+    return v0"""),
+    "Landroid/telephony/TelephonyManager;->semGetNetworkType(I)I": (1, """    invoke-virtual {{p0}}, Landroid/telephony/TelephonyManager;->getNetworkType()I
+    move-result v0
+    return v0"""),
+    "Landroid/telephony/TelephonyManager;->semGetTelephonyProperty(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;": (0, """    return-object p2"""),
+    "Landroid/text/TextUtils;->semGetPrefixCharForSpan(Landroid/text/TextPaint;Ljava/lang/CharSequence;[C)[C": (0, """    return-object p2"""),
+    "Landroid/view/Display;->semGetType()I": (1, """    invoke-virtual {{p0}}, Landroid/view/Display;->getType()I
+    move-result v0
+    return v0"""),
+    "Landroid/view/HapticFeedbackConstants;->semGetVibrationIndex(I)I": (1, """    move v0, p0
+    return v0"""),
+    "Landroid/view/MotionEvent;->semGetDisplayId()I": (1, """    invoke-virtual {{p0}}, Landroid/view/MotionEvent;->getDisplayId()I
+    move-result v0
+    return v0"""),
+    "Landroid/view/accessibility/AccessibilityManager;->semIsScreenReaderEnabled()Z": (1, """    invoke-virtual {{p0}}, Landroid/view/accessibility/AccessibilityManager;->isTouchExplorationEnabled()Z
+    move-result v0
+    return v0"""),
+    "Landroid/database/sqlite/SQLiteDatabase;->semBackupDatabaseFile(Ljava/lang/String;Ljava/lang/String;)I": (1, """    const/4 v0, -0x1
+    return v0"""),
+}
+
+EXTRA_FIELDS = {
+    "Landroid/content/res/Configuration;": [
+        ".field public semDesktopModeEnabled:I",
+        ".field public semDisplayDeviceType:I",
+        ".field public semButtonShapeEnabled:I",
+        ".field public semMobileKeyboardCovered:I",
+    ],
+    "Landroid/app/Notification;": [
+        ".field public semFlags:I",
+        ".field public semPriority:I",
+    ],
+    "Landroid/graphics/Bitmap;": [
+        ".field private semTag:Ljava/lang/Object;",
+    ],
+}
+
+
+def default_body(ret):
+    if ret == "V":
+        return 0, "    return-void"
+    if ret in ("Z", "B", "S", "C", "I"):
+        return 1, "    const/4 v0, 0x0\n    return v0"
+    if ret == "F":
+        return 1, "    const/4 v0, 0x0\n    return v0"
+    if ret in ("J", "D"):
+        return 2, "    const-wide/16 v0, 0x0\n    return-wide v0"
+    return 1, "    const/4 v0, 0x0\n    return-object v0"
+
+
+def main():
+    methods = {}   # (cls, name, proto) -> static bool
+    fields = {}    # cls -> set of ".field ..." lines
+    for raw in SURFACE.read_text().splitlines():
+        line = raw.strip()
+        m = INVOKE_RE.match(line)
+        if m:
+            kind, cls, name, proto = m.groups()
+            key = (cls, name, proto)
+            methods[key] = methods.get(key, False) or kind == "static"
+            continue
+        m = FIELD_RE.match(line)
+        if m:
+            cls, name, typ = m.groups()
+            fields.setdefault(cls, set()).add(f".field public {name}:{typ}")
+    for cls, fl in EXTRA_FIELDS.items():
+        fields.setdefault(cls, set()).update(fl)
+
+    spec = {}
+    for (cls, name, proto), is_static in sorted(methods.items()):
+        ret = proto[proto.index(")") + 1:]
+        okey = f"{cls}->{name}{proto}"
+        if okey in OVERRIDES:
+            nlocals, body = OVERRIDES[okey]
+        else:
+            nlocals, body = default_body(ret)
+        flags = "public static" if is_static else "public"
+        block = (f".method {flags} {name}{proto}\n"
+                 f"    .locals {nlocals}\n{body}\n.end method")
+        spec.setdefault(cls, {"fields": [], "methods": []})["methods"].append(block)
+    for cls, fl in sorted(fields.items()):
+        spec.setdefault(cls, {"fields": [], "methods": []})["fields"] = sorted(fl)
+
+    out = HERE / "sem-patch-spec.json"
+    out.write_text(json.dumps(spec, indent=1, sort_keys=True))
+    n_m = sum(len(v["methods"]) for v in spec.values())
+    n_f = sum(len(v["fields"]) for v in spec.values())
+    print(f"spec: {len(spec)} classes, {n_m} methods, {n_f} fields -> {out}")
+
+
+if __name__ == "__main__":
+    main()
