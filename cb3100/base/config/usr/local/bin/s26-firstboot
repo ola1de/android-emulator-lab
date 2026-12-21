@@ -150,19 +150,20 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     log "done"
     exit 0
 fi
-# `waydroid session start` blocks until the session is ready,
-# which on first boot includes container start + boot-image
-# regeneration (run 50770752961: blocked >240s; run 50795793372:
-# a backgrounded session-start client exited at session-ready and
-# the session stopped/froze, after which s26-user waydroid shell
-# polls failed against the frozen container). Foreground with a
-# 900s budget is the proven form; the boot poll below is ground
-# truth regardless of session-start rc. Polls use the root shell
-# form (sudo -n waydroid shell, allowed by sudoers): root attach
-# answers even while the container is frozen, s26-user shell does
-# not (run 50795793372 lab polls vs session polls).
-log "starting waydroid session (foreground, timeout 900s)"
-timeout 900 waydroid session start >/dev/null 2>&1
+# `waydroid session start` can block far beyond Android readiness
+# on first boot (run 50819091221: rc=124 after 900s while the lab
+# root polls already saw boot_completed=1; s26-session's later
+# start returned in 46s once the container was booted). Use a
+# short foreground start only to kick the container/session, then
+# let the root-form boot poll be ground truth. Close fd 9 for the
+# session-start child: the session manager daemon must not inherit
+# the firstboot flock fd, or it can hold the lock after firstboot
+# exits and block the s26-session retry. Polls use timeout OUTSIDE
+# sudo (`timeout N sudo -n waydroid ...`): sudoers allows
+# /usr/bin/waydroid, so `sudo -n timeout ...` does not match and
+# fails silently (run 50819091221 booted=0 for 300 polls).
+log "starting waydroid session (foreground kick, timeout 300s)"
+timeout 300 waydroid session start 9>&- >/dev/null 2>&1
 log "waydroid session start rc=$?"
 if true; then
     booted=0
@@ -170,7 +171,7 @@ if true; then
     # 60s was too short and provisioning silently deferred forever on
     # single-boot lab profiles. Wait up to 15 minutes.
     for i in $(seq 1 300); do
-        if sudo -n timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+        if timeout 20 sudo -n waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
             booted=1; break
         fi
         sleep 3
