@@ -234,7 +234,9 @@ jobs:
             throw "web install timed out after 30 min"
           }
           Write-Host "install exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { Get-Content build\web-install.log -Tail 60 -ErrorAction SilentlyContinue; throw "web install failed" }
+          Get-Content build\web-install.log -Tail 80 -ErrorAction SilentlyContinue
+          Get-ChildItem C:\TabS12Test2 -ErrorAction SilentlyContinue | Select-Object Name
+          if ($p.ExitCode -ne 0) { throw "web install failed" }
           $checks = @(
             'C:\TabS12Test2\emulator\emulator.exe',
             'C:\TabS12Test2\system-images\android-37.0\google_apis\x86_64\system.img',
