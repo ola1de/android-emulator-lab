@@ -253,6 +253,8 @@ var
   Dst, Src: TFileStream;
   I, ResultCode: Integer;
   PartName: String;
+  Buf: AnsiString;
+  N: Longint;
 begin
   DownloadPage.Clear;
   AddPayloadParts(DownloadPage);
@@ -277,7 +279,13 @@ begin
       Part := ExpandConstant('{tmp}\') + PartName;
       Src := TFileStream.Create(Part, fmOpenRead or fmShareDenyWrite);
       try
-        Dst.CopyFrom(Src, Src.Size);
+        SetLength(Buf, 65536);
+        N := Src.Read(Buf, 65536);
+        while N > 0 do
+        begin
+          Dst.WriteBuffer(Buf, N);
+          N := Src.Read(Buf, 65536);
+        end;
       finally
         Src.Free;
       end;
