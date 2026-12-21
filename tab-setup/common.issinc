@@ -135,7 +135,7 @@ begin
   Lbl.Left := 0; Lbl.Top := 72;
   Lbl.Width := CreditsPage.SurfaceWidth;
   Lbl.WordWrap := True;
-  Lbl.Caption := 'If this project is useful to you and you would like to say thanks, you can send a small tea tip in Bitcoin. Copy the address below:';
+  Lbl.Caption := 'If this project is useful to you and you would like to say thanks, you can send a small coffee tip in Bitcoin. Copy the address below:';
 
   BtcEdit := TNewEdit.Create(CreditsPage);
   BtcEdit.Parent := CreditsPage.Surface;
@@ -147,7 +147,7 @@ begin
   Lbl := TNewStaticText.Create(CreditsPage);
   Lbl.Parent := CreditsPage.Surface;
   Lbl.Left := 0; Lbl.Top := 136;
-  Lbl.Caption := 'For tea (BTC) — thank you. The same credit is saved in CREDITS.txt in the install folder.';
+  Lbl.Caption := 'For Coffee (BTC) — thank you. The same credit is saved in CREDITS.txt in the install folder.';
 
 #ifdef WEBINSTALLER
   DownloadPage := CreateDownloadPage('Downloading your Tab',
