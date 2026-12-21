@@ -376,6 +376,14 @@
    ".method public semSetEnabled(Z)V\n    .locals 0\n    return-void\n.end method"
   ]
  },
+ "Landroid/os/Build$VERSION;": {
+  "fields": [
+   ".field public static final SEM_FIRST_SDK_INT:I = 0x24",
+   ".field public static final SEM_INT:I = 0xdbba0",
+   ".field public static final SEM_PLATFORM_INT:I = 0x27100"
+  ],
+  "methods": []
+ },
  "Landroid/os/PowerManager;": {
   "fields": [],
   "methods": [
