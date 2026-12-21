@@ -52,6 +52,12 @@ OVERRIDES = {
     return v0"""),
     "Landroid/app/Activity;->semIsResumed()Z": (1, """    const/4 v0, 0x1
     return v0"""),
+    # Run 50845045279: HoneyBoard FATAL NoSuchMethodError
+    # AudioAttributes$Builder.semAddAudioTag(String). AOSP Builder
+    # has addTag(String) with the same builder-return contract.
+    "Landroid/media/AudioAttributes$Builder;->semAddAudioTag(Ljava/lang/String;)Landroid/media/AudioAttributes$Builder;": (1, """    invoke-virtual {{p0, p1}}, Landroid/media/AudioAttributes$Builder;->addTag(Ljava/lang/String;)Landroid/media/AudioAttributes$Builder;
+    move-result-object v0
+    return-object v0"""),
     "Landroid/app/Activity;->semOverridePendingTransition(II)V": (0, """    invoke-virtual {{p0, p1, p2}}, Landroid/app/Activity;->overridePendingTransition(II)V
     return-void"""),
     "Landroid/app/ActivityOptions;->semSetPopOverOptions([I[I[Landroid/graphics/Point;[I)Landroid/app/ActivityOptions;": (0, """    return-object p0"""),
