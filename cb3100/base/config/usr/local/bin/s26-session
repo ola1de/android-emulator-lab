@@ -47,11 +47,26 @@ fi
 # session between retries freezes the container and stalls the boot.
 echo "waydroid session start $(date -Is)"
 waydroid session start || echo "session start reported problems (continuing)"
-deadline=$(( $(date +%s) + 1800 ))
+# 60min: first boot (boot-image regen + dexopt + provisioning U
+# installs) can exceed 30min on slow PCs; the old 1800s deadline
+# stopped the session (freezing Android) while first-boot proof
+# was still in flight (run 50770752961).
+deadline=$(( $(date +%s) + 3600 ))
+FIRSTBOOT_RETRIED=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
-    bc=$(waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+    bc=$(timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     echo "boot_completed=${bc:-?} $(date -Is)"
     if [ "$bc" = "1" ]; then
+        # If the pre-session firstboot pass did not complete
+        # provisioning (e.g. its session start raced container
+        # startup), run it once now that Android is up. The flock
+        # in s26-firstboot serializes instances; the marker check
+        # makes this a no-op after a successful provision.
+        if [ "$FIRSTBOOT_RETRIED" = "0" ] && [ ! -f /var/lib/s26/firstboot-done ]; then
+            FIRSTBOOT_RETRIED=1
+            echo "firstboot-done absent after boot_completed; re-running s26-firstboot $(date -Is)"
+            /usr/local/bin/s26-firstboot || echo "s26-firstboot retry reported problems (continuing)"
+        fi
         # Lab images only: adbd TCP for the test harness. Firstboot props
         # race the container auto-start, so enable explicitly once up.
         if [ -f /etc/s26-lab-mode ] && [ ! -f "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" ]; then
