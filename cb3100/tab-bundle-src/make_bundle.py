@@ -79,6 +79,18 @@ def main():
         print("MISSING framework/sem-stub.jar: bundle workflow must build "
               "tab-bundle-src/sem-stub.jar from sem-stub/ first", file=sys.stderr)
         return 1
+    # Pre-patched framework.jar (Samsung sem* methods smali-patched into
+    # AOSP classes + stub dex) is mandatory: contacts dies on
+    # UserHandle.semGetMyUserId without it (lab run 50707948060).
+    if "framework-patched.jar" not in jars:
+        print("MISSING framework/framework-patched.jar: bundle workflow must "
+              "run sem-patch/patch_framework.py first", file=sys.stderr)
+        return 1
+    sha_src = src / "framework-patched.source.sha256"
+    if not sha_src.is_file():
+        print("MISSING framework-patched.source.sha256 in src", file=sys.stderr)
+        return 1
+    shutil.copy2(sha_src, out / "framework" / "framework-patched.source.sha256")
     # permissions: Tab XMLs, library XMLs only when their jar ships
     kept = dropped = 0
     pdir = tab / "permissions"
