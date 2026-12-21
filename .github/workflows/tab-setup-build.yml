@@ -31,20 +31,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "payload download failed" }
           $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
           Write-Host "parts: $($parts.Count)"
-          # Run 1 parts are 7z spanned volumes; 7z extracts them directly
-          # and validates CRCs. (Raw concatenation is NOT byte-identical
-          # for spanned zips, which is why the fixed-hash check was dropped.)
-          # Run 1 wrapped payload.zip inside a spanned zip, so extraction
-          # is two-stage: volumes -> payload.zip -> contents.
-          New-Item -ItemType Directory -Force build\pack-stage | Out-Null
-          7z x build\payload-parts\payload.zip.001 -obuild\pack-stage -y | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "payload volume extraction failed" }
-          $inner = Get-ChildItem build\pack-stage -Recurse -Filter payload.zip | Select-Object -First 1
-          if (-not $inner) { Get-ChildItem build\pack-stage -Recurse | Select-Object FullName; throw "payload.zip missing after volume extraction" }
+          # Release parts are now plain byte-split chunks (run 50824398040
+          # republished them after rejoin verification). Join, then extract.
+          $fs = [IO.File]::Create("build\payload.zip")
+          try {
+            foreach ($p in $parts) {
+              $bytes = [IO.File]::ReadAllBytes($p.FullName)
+              $fs.Write($bytes, 0, $bytes.Length)
+            }
+          } finally { $fs.Close() }
           New-Item -ItemType Directory -Force build\pack | Out-Null
-          7z x $inner.FullName -obuild\pack -y | Out-Null
+          7z x build\payload.zip -obuild\pack -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
-          Remove-Item build\pack-stage -Recurse -Force
+          Remove-Item build\payload.zip -Force
           Remove-Item build\payload-parts -Recurse -Force
           $ver = Get-Content build\pack\tab-version.json -Raw | ConvertFrom-Json
           if ($ver.image_version -ne "2026.12.21-1") { throw "unexpected image_version: $($ver.image_version)" }
