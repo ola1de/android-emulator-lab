@@ -1,0 +1,326 @@
+; Shared installer logic for Galaxy Tab S12 Ultra laptop pack.
+; Included by offline.iss and web.iss.
+
+[Code]
+var
+  PreflightPage: TOutputMsgMemoWizardPage;
+  CreditsPage: TWizardPage;
+  PreflightDiskGB: Double;
+  PreflightDiskKnown: Boolean;
+#ifdef WEBINSTALLER
+  DownloadPage: TDownloadWizardPage;
+#endif
+
+function RunPS(const Cmd: String): String;
+var
+  TmpFile: String;
+  ResultCode: Integer;
+  S: AnsiString;
+begin
+  Result := '';
+  TmpFile := ExpandConstant('{tmp}\tab-preflight.txt');
+  if Exec(ExpandConstant('{cmd}'),
+    '/C powershell -NoProfile -ExecutionPolicy Bypass -Command "' + Cmd + '" > "' + TmpFile + '" 2>&1',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if LoadStringFromFile(TmpFile, S) then
+      Result := Trim(String(S));
+  end;
+end;
+
+function FreeGB(const DrivePath: String): Double;
+var
+  Free, Total: Int64;
+begin
+  Result := -1;
+  if GetSpaceOnDisk64(DrivePath, Free, Total) then
+    Result := Free / 1073741824.0;
+end;
+
+function FmtGB(const V: Double): String;
+begin
+  Result := FormatFloat('0.0', V) + ' GB';
+end;
+
+procedure BuildPreflight;
+var
+  Lines: String;
+  RamS, VtS, WhpxS: String;
+  RamGB: Double;
+begin
+  Lines := 'We checked your laptop. Here is what we found:' + #13#10 + #13#10;
+
+  PreflightDiskGB := FreeGB('C:\');
+  PreflightDiskKnown := PreflightDiskGB >= 0;
+  if PreflightDiskKnown then
+  begin
+    if PreflightDiskGB >= 35 then
+      Lines := Lines + '[OK] Free disk space on C: ' + FmtGB(PreflightDiskGB) + ' (35 GB or more is comfortable).' + #13#10
+    else if PreflightDiskGB >= 22 then
+      Lines := Lines + '[CAREFUL] Free disk space on C: ' + FmtGB(PreflightDiskGB) + '. The Tab needs about 22 GB at minimum and grows as you use it. Freeing some space first is wise.' + #13#10
+    else
+      Lines := Lines + '[STOP] Free disk space on C: ' + FmtGB(PreflightDiskGB) + '. The Tab needs at least 22 GB free. Please free up space, then run this installer again.' + #13#10;
+  end
+  else
+    Lines := Lines + '[?] Could not read free disk space on C:. The Tab needs at least 22 GB free (35 GB is comfortable).' + #13#10;
+
+  RamS := RunPS('[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)');
+  RamGB := StrToFloatDef(RamS, -1);
+  if RamGB > 0 then
+  begin
+    if RamGB >= 7.5 then
+      Lines := Lines + '[OK] Memory (RAM): ' + RamS + ' GB.' + #13#10
+    else
+      Lines := Lines + '[CAREFUL] Memory (RAM): ' + RamS + ' GB. The Tab uses 4 GB while it runs; 8 GB total or more works best.' + #13#10;
+  end
+  else
+    Lines := Lines + '[?] Could not read memory size. The Tab uses 4 GB of RAM while it runs.' + #13#10;
+
+  VtS := RunPS('$p=Get-CimInstance Win32_Processor; "VT=" + $p.VirtualizationFirmwareEnabled; "SLAT=" + $p.SecondLevelAddressTranslationExtensions; "HYP=" + (Get-CimInstance Win32_ComputerSystem).HypervisorPresent');
+  if Pos('VT=True', VtS) > 0 then
+    Lines := Lines + '[OK] Virtualisation (VT-x) is on.' + #13#10
+  else if Pos('HYP=True', VtS) > 0 then
+    Lines := Lines + '[OK] A hypervisor is already running, so virtualisation is on.' + #13#10
+  else
+    Lines := Lines + '[ACTION NEEDED] Virtualisation (VT-x) looks OFF. The Tab cannot start without it. Fix: restart the laptop, press F10 repeatedly to open HP BIOS setup, go to Advanced > System Options (or Security > System Security), set Virtualization Technology (VT-x) to Enabled, press F10 to save, then run this installer again. You may continue now and fix it before first launch.' + #13#10;
+
+  WhpxS := RunPS('try { (Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -ErrorAction Stop).State } catch { "Unknown" }');
+  if Pos('Enabled', WhpxS) > 0 then
+    Lines := Lines + '[OK] Windows Hypervisor Platform is on.' + #13#10
+  else if Pos('Disabled', WhpxS) > 0 then
+    Lines := Lines + '[ACTION NEEDED] Windows Hypervisor Platform is OFF. Fix: press the Windows key, type "Turn Windows features on or off", tick "Windows Hypervisor Platform", click OK and restart if asked. You may continue now and fix it before first launch.' + #13#10
+  else
+    Lines := Lines + '[?] Could not confirm Windows Hypervisor Platform. If the Tab refuses to start later, turn it on via "Turn Windows features on or off" and restart.' + #13#10;
+
+  Lines := Lines + #13#10 + 'Items marked ACTION NEEDED do not stop this install, but the Tab will not start until they are fixed. The full guide is installed as README-INSTALL.md (Galaxy Tab Guide shortcut).';
+  PreflightPage.RichEditViewer.Text := Lines;
+end;
+
+procedure GitHubLinkClick(Sender: TObject);
+var
+  Err: Integer;
+begin
+  ShellExec('open', 'https://github.com/ola1de', '', '', SW_SHOW, ewNoWait, Err);
+end;
+
+procedure InitializeWizard;
+var
+  Lbl: TNewStaticText;
+  BtcEdit: TNewEdit;
+begin
+  PreflightPage := CreateOutputMsgMemoPage(wpWelcome,
+    'Checking your laptop', 'One quick look before we install',
+    'This page checks the things the Tab needs. Nothing on your laptop is changed by these checks.', '');
+
+  CreditsPage := CreateCustomPage(wpInstalling, 'Credits', 'Thank you for installing');
+
+  Lbl := TNewStaticText.Create(CreditsPage);
+  Lbl.Parent := CreditsPage.Surface;
+  Lbl.Left := 0; Lbl.Top := 8;
+  Lbl.Caption := 'Built by Omotoso Omotayo Olawande';
+  Lbl.Font.Style := [fsBold];
+  Lbl.Font.Size := 11;
+
+  Lbl := TNewStaticText.Create(CreditsPage);
+  Lbl.Parent := CreditsPage.Surface;
+  Lbl.Left := 0; Lbl.Top := 36;
+  Lbl.Caption := 'GitHub: https://github.com/ola1de';
+  Lbl.Font.Color := clBlue;
+  Lbl.Font.Style := [fsUnderline];
+  Lbl.Cursor := crHand;
+  Lbl.OnClick := @GitHubLinkClick;
+
+  Lbl := TNewStaticText.Create(CreditsPage);
+  Lbl.Parent := CreditsPage.Surface;
+  Lbl.Left := 0; Lbl.Top := 72;
+  Lbl.Width := CreditsPage.SurfaceWidth;
+  Lbl.WordWrap := True;
+  Lbl.Caption := 'If this project is useful to you and you would like to say thanks, you can send a small tea tip in Bitcoin. Copy the address below:';
+
+  BtcEdit := TNewEdit.Create(CreditsPage);
+  BtcEdit.Parent := CreditsPage.Surface;
+  BtcEdit.Left := 0; BtcEdit.Top := 104;
+  BtcEdit.Width := CreditsPage.SurfaceWidth;
+  BtcEdit.ReadOnly := True;
+  BtcEdit.Text := 'bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty';
+
+  Lbl := TNewStaticText.Create(CreditsPage);
+  Lbl.Parent := CreditsPage.Surface;
+  Lbl.Left := 0; Lbl.Top := 136;
+  Lbl.Caption := 'For tea (BTC) — thank you. The same credit is saved in CREDITS.txt in the install folder.';
+
+#ifdef WEBINSTALLER
+  DownloadPage := CreateDownloadPage('Downloading your Tab',
+    'The Tab software (about 5 GB) is downloading. On a slow connection this can take a while; you can leave this window open.',
+    nil);
+#endif
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = PreflightPage.ID then
+    BuildPreflight;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Drive: String;
+  GB: Double;
+begin
+  Result := True;
+  if CurPageID = PreflightPage.ID then
+  begin
+    if PreflightDiskKnown and (PreflightDiskGB < 22) then
+    begin
+      MsgBox('There is not enough free space on drive C: (' + FmtGB(PreflightDiskGB) + '). The Tab needs at least 22 GB free. Please free up space and run this installer again.', mbError, MB_OK);
+      Result := False;
+    end;
+  end
+  else if CurPageID = wpSelectDir then
+  begin
+    Drive := ExtractFileDrive(WizardDirValue) + '\';
+    GB := FreeGB(Drive);
+    if (GB >= 0) and (GB < 22) then
+    begin
+      MsgBox('The drive you chose has only ' + FmtGB(GB) + ' free. The Tab needs at least 22 GB free (35 GB is comfortable). Please choose another drive or free up space.', mbError, MB_OK);
+      Result := False;
+    end
+    else if (GB >= 22) and (GB < 35) then
+    begin
+      if MsgBox('The drive you chose has ' + FmtGB(GB) + ' free. That is enough to install, but the Tab grows as you use it; 35 GB or more is comfortable. Continue anyway?', mbConfirmation, MB_YESNO) = IDNO then
+        Result := False;
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Drive: String;
+  GB: Double;
+begin
+  Result := '';
+  Drive := ExtractFileDrive(WizardDirValue) + '\';
+  GB := FreeGB(Drive);
+  if (GB >= 0) and (GB < 22) then
+    Result := 'Not enough free space on ' + Drive + ' (' + FmtGB(GB) + '). The Tab needs at least 22 GB free.';
+end;
+
+procedure WriteAvdIni(const Name: String);
+var
+  AppDir, IniPath, CfgSrc, CfgDst: String;
+begin
+  AppDir := ExpandConstant('{app}');
+  ForceDirectories(AppDir + '\avd\' + Name + '.avd');
+  IniPath := AppDir + '\avd\' + Name + '.ini';
+  SaveStringToFile(IniPath,
+    'avd.ini.encoding=UTF-8' + #13#10 +
+    'path=' + AppDir + '\avd\' + Name + '.avd' + #13#10 +
+    'path.rel=avd\' + Name + '.avd' + #13#10 +
+    'target=android-37.0' + #13#10, False);
+  CfgSrc := AppDir + '\avd-config\' + Name + '-config.ini';
+  CfgDst := AppDir + '\avd\' + Name + '.avd\config.ini';
+  if FileExists(CfgSrc) then
+    CopyFile(CfgSrc, CfgDst, False);
+end;
+
+procedure PrepareAvds;
+begin
+  ForceDirectories(ExpandConstant('{app}\avd'));
+  WriteAvdIni('TabDesktop');
+  WriteAvdIni('Tab');
+end;
+
+#ifdef WEBINSTALLER
+#include "payload.issinc"
+
+procedure DoDownloadAndExtract;
+var
+  Dest, Part, Hash, SevenZip: String;
+  Dst, Src: TFileStream;
+  I, ResultCode: Integer;
+  PartName: String;
+begin
+  DownloadPage.Clear;
+  AddPayloadParts(DownloadPage);
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+    except
+      MsgBox('The download did not finish. Please check your internet connection and run this installer again. Nothing was installed.', mbError, MB_OK);
+      RaiseException('Download failed');
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+
+  Dest := ExpandConstant('{tmp}\payload.zip');
+  Dst := TFileStream.Create(Dest, fmCreate);
+  try
+    for I := 1 to PAYLOAD_PART_COUNT do
+    begin
+      PartName := Format('payload.zip.%0.3d', [I]);
+      Part := ExpandConstant('{tmp}\') + PartName;
+      Src := TFileStream.Create(Part, fmOpenRead or fmShareDenyWrite);
+      try
+        Dst.CopyFrom(Src, Src.Size);
+      finally
+        Src.Free;
+      end;
+    end;
+  finally
+    Dst.Free;
+  end;
+
+  Hash := Lowercase(GetSHA256OfFile(Dest));
+  if Hash <> PAYLOAD_SHA256 then
+  begin
+    MsgBox('The downloaded files did not pass the integrity check, so nothing was installed. Please run this installer again; if it keeps failing, tell the person who sent you this installer.', mbError, MB_OK);
+    RaiseException('Payload hash mismatch');
+  end;
+
+  ExtractTemporaryFile('7za.exe');
+  SevenZip := ExpandConstant('{tmp}\7za.exe');
+  WizardForm.StatusLabel.Caption := 'Installing your Tab (extracting, a few minutes)...';
+  WizardForm.Update;
+  if (not Exec(SevenZip, 'x -y -o"' + ExpandConstant('{app}') + '" "' + Dest + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    MsgBox('Extracting the Tab files failed. Please make sure the install drive has enough free space and run this installer again.', mbError, MB_OK);
+    RaiseException('Extraction failed');
+  end;
+end;
+#endif
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+#ifdef WEBINSTALLER
+  if CurStep = ssInstall then
+    DoDownloadAndExtract;
+#endif
+  if CurStep = ssPostInstall then
+    PrepareAvds;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppDir, AvdDir, BackupDir: String;
+  ResultCode: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    AppDir := ExpandConstant('{app}');
+    AvdDir := AppDir + '\avd';
+    if DirExists(AvdDir) and (not UninstallSilent) then
+    begin
+      if MsgBox('Keep your Tab data (apps, accounts and files)?' + #13#10 + #13#10 +
+        'Yes: your data is moved to a "TabS12-data-backup" folder next to the install folder, and everything else is removed.' + #13#10 +
+        'No: everything, including your Tab data, is deleted.', mbConfirmation, MB_YESNO) = IDYES then
+      begin
+        BackupDir := ExtractFileDir(AppDir) + '\TabS12-data-backup';
+        if DirExists(BackupDir) then
+          BackupDir := BackupDir + '-' + GetDateTimeString('yyyymmdd-hhnnss', '-', '-');
+        Exec(ExpandConstant('{cmd}'), '/C move "' + AvdDir + '" "' + BackupDir + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      end;
+    end;
+  end;
+end;
