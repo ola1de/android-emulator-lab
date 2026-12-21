@@ -89,7 +89,13 @@ def main():
                     print(f"{info.filename}: {cls} +{len(add)} members")
             if changed:
                 dex_out = td / (info.filename + ".out")
-                r = run(["java", "-cp", cp, SMALI, "assemble", "--api", "35",
+                # Original framework dexes are dex 039 (header 112). ART
+                # rejects dex 040+ with a 112-byte header ("Header size
+                # is 112 but 120 was expected", run 50728164029): 040+
+                # requires the 120-byte container header smali does not
+                # emit. Assemble as 039 (--api 29 in smali 3.0.10 maps to
+                # dex 039; api 30+ maps to 040) to match the originals.
+                r = run(["java", "-cp", cp, SMALI, "assemble", "--api", "29",
                          "-o", str(dex_out), str(smali_dir)])
                 if not dex_out.is_file() or dex_out.stat().st_size == 0:
                     sys.stderr.write(r.stdout[-4000:] + r.stderr[-4000:])
