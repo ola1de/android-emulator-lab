@@ -40,12 +40,13 @@ sudo -n chown s26:s26 "$(dirname "$LOG")" 2>/dev/null || true
 exec >>"$LOG" 2>&1
 echo "== s26-provision $(date -Is) =="
 
-# Timeout-wrapped waydroid shell, root form (sudoers allows
-# /usr/bin/waydroid): root attach answers even while the container
-# is frozen; s26-user shell fails against a frozen container
-# (run 50795793372). An untimed call against a frozen container
-# blocks forever, hence timeout.
-ws() { sudo -n timeout 60 waydroid shell -- "$@"; }
+# Timeout-wrapped waydroid shell, root form. Timeout must stay
+# OUTSIDE sudo: sudoers allows /usr/bin/waydroid, while
+# `sudo -n timeout ...` asks sudo to run timeout and fails the
+# sudoers match silently (run 50819091221). Root attach answers
+# even while the container is frozen; s26-user shell fails
+# against a frozen container (run 50795793372).
+ws() { timeout 60 sudo -n waydroid shell -- "$@"; }
 
 # Per-PC profile (written by s26-probe before greetd).
 TIER=unknown; RENDER=accelerated
@@ -91,11 +92,11 @@ PYEOF
             continue
         fi
         echo "-- install $pkg ($apk)"
-        if timeout 300 waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
+        if timeout 300 waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (waydroid)"
-        elif sudo -n timeout 300 waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
+        elif timeout 300 sudo -n waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (waydroid root)"
-        elif adb install -r -g "$path" >/tmp/s26-install.out 2>&1; then
+        elif adb install -r -g "$path" 9>&- >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (adb fallback)"
         else
             echo "INSTALL FAIL $pkg"
