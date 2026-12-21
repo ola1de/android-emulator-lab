@@ -5,8 +5,8 @@
 #  - U-placement APKs from the bundle placement.json are installed with
 #    `waydroid app install`, falling back to `adb install -r -g`.
 #    Every app gets an INSTALL OK / INSTALL FAIL line in
-#    /var/log/s26-provision.log, copied to /var/lib/s26/provision.log
-#    (persisted) so verdicts survive reboot.
+#    /var/lib/s26/provision.log (persisted, s26-owned) so verdicts
+#    survive reboot; a copy lands in /var/log best-effort.
 #  - The Tab launcher is set as HOME: placement.json row flagged
 #    "home": true wins; else TAB_HOME_PACKAGE (etc/default/s26);
 #    else com.sec.android.app.launcher. No S26 launcher is hardcoded.
@@ -27,11 +27,22 @@ if [ -f /etc/default/s26 ]; then
     . /etc/default/s26
 fi
 BUNDLE="${TAB_BUNDLE:-${S26_BUNDLE:-/usr/share/s26/bundle}}"
-LOG=/var/log/s26-provision.log
+# Primary log lives in the s26-owned state dir. The old primary
+# (/var/log/s26-provision.log) is root-owned: `exec >>` to an
+# unwritable path kills a non-interactive sh instantly, so
+# provisioning died silently before its first line (run
+# 50748974142 diag: both provision logs empty). /var/log gets a
+# best-effort sudo copy at the end for operators used to it.
+LOG=/var/lib/s26/provision.log
 PLOG=/var/lib/s26/provision.log
-mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || sudo -n mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+sudo -n chown s26:s26 "$(dirname "$LOG")" 2>/dev/null || true
 exec >>"$LOG" 2>&1
 echo "== s26-provision $(date -Is) =="
+
+# Timeout-wrapped waydroid shell: an untimed call against a frozen
+# container blocks forever.
+ws() { timeout 60 waydroid shell -- "$@"; }
 
 # Per-PC profile (written by s26-probe before greetd).
 TIER=unknown; RENDER=accelerated
@@ -72,7 +83,7 @@ PYEOF
             echo "INSTALL FAIL $pkg (apk missing: $apk)"
             continue
         fi
-        if waydroid shell pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
+        if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
             echo "INSTALL OK $pkg (already present)"
             continue
         fi
@@ -108,16 +119,56 @@ PYEOF
 fi
 [ -n "$HOME_PKG" ] || HOME_PKG="${TAB_HOME_PACKAGE:-com.sec.android.app.launcher}"
 echo "home package candidate: $HOME_PKG"
-if waydroid shell pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
-    if waydroid shell cmd role add-role-holder android.app.role.HOME "$HOME_PKG" 2>/dev/null; then
-        echo "HOME role set to $HOME_PKG (role manager)"
-    else
-        HOME_COMP=$(waydroid shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME "$HOME_PKG" 2>/dev/null | tail -1 | tr -d '\r')
+# Every step logs its raw output + rc: run 50748974142 left no
+# evidence at all for why HOME stayed on the setup wizard (the old
+# code discarded stderr and never recorded the role-add result).
+holders() { ws cmd role get-role-holders android.app.role.HOME 2>&1 | tr -d '\r'; }
+echo "HOME holders before: $(holders)"
+if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
+    OUT=$(ws cmd role add-role-holder android.app.role.HOME "$HOME_PKG" 2>&1); RC=$?
+    echo "add-role-holder rc=$RC out=[$OUT]"
+    echo "HOME holders after add-role-holder: $(holders)"
+    if [ "$(holders | head -1)" != "$HOME_PKG" ]; then
+        HOME_COMP=$(ws cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME "$HOME_PKG" 2>&1 | tail -1 | tr -d '\r')
+        echo "resolved HOME component: [$HOME_COMP]"
         case "$HOME_COMP" in
-            */*) waydroid shell cmd package set-home-activity "$HOME_COMP" 2>/dev/null && echo "home activity set: $HOME_COMP" || echo "set-home-activity failed for $HOME_COMP (lab to verify)" ;;
-            *) echo "could not resolve HOME activity for $HOME_PKG (lab to verify launcher package/activity)" ;;
+            */*)
+                OUT=$(ws cmd package set-home-activity "$HOME_COMP" 2>&1); RC=$?
+                echo "set-home-activity rc=$RC out=[$OUT]"
+                ;;
+            *) echo "could not resolve HOME activity for $HOME_PKG" ;;
         esac
+        echo "HOME holders after set-home-activity: $(holders)"
     fi
+    if [ "$(holders | head -1)" != "$HOME_PKG" ]; then
+        # Last resort: the LineageOS setup wizard holds HOME until
+        # setup completes. Disable its HOME activity component (not
+        # the whole package), then retry the role add.
+        WIZ_COMP=$(ws cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME org.lineageos.setupwizard 2>&1 | tail -1 | tr -d '\r')
+        echo "setupwizard HOME component: [$WIZ_COMP]"
+        case "$WIZ_COMP" in
+            */*)
+                OUT=$(ws pm disable "$WIZ_COMP" 2>&1); RC=$?
+                echo "pm disable setupwizard HOME rc=$RC out=[$OUT]"
+                ;;
+            *) echo "could not resolve setupwizard HOME component" ;;
+        esac
+        OUT=$(ws cmd role add-role-holder android.app.role.HOME "$HOME_PKG" 2>&1); RC=$?
+        echo "add-role-holder (retry) rc=$RC out=[$OUT]"
+        echo "HOME holders after setupwizard disable: $(holders)"
+    fi
+    # Mark setup complete so HOME does not revert to the wizard:
+    # the wizard normally sets these at the end of its flow, which
+    # never runs on an unattended Tab first boot.
+    OUT=$(ws settings put global device_provisioned 1 2>&1); RC=$?
+    echo "device_provisioned=1 rc=$RC out=[$OUT]"
+    OUT=$(ws settings put secure user_setup_complete 1 2>&1); RC=$?
+    echo "user_setup_complete=1 rc=$RC out=[$OUT]"
+    ws input keyevent 3 >/dev/null 2>&1 || true
+    sleep 5
+    echo "top activity after HOME keyevent: $(ws dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')"
+    echo "launcher pid: $(ws pidof "$HOME_PKG" 2>/dev/null | tr -d '\r')"
+    echo "HOME holders final: $(holders)"
 else
     echo "home package $HOME_PKG not installed; HOME left as-is"
 fi
@@ -194,8 +245,7 @@ if [ -f /usr/share/s26/notes/dual-os.txt ] && [ ! -f /var/lib/s26/dual-os-note-s
     echo "dual-os note pushed once to Download/TAB-AND-WINDOWS.txt"
 fi
 
-# Persist a copy of the verdict log.
-mkdir -p /var/lib/s26 2>/dev/null || true
-cp "$LOG" "$PLOG" 2>/dev/null || true
+# Best-effort operator copy in /var/log (primary log already
+# persists at /var/lib/s26/provision.log).
 echo "== s26-provision done =="
-cp "$LOG" "$PLOG" 2>/dev/null || true
+sudo -n cp "$LOG" /var/log/s26-provision.log 2>/dev/null || true
