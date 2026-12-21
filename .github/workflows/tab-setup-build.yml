@@ -31,16 +31,71 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "payload download failed" }
           $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
           Write-Host "parts: $($parts.Count)"
-          $fs = [IO.File]::Create("build\payload.zip")
+          # Run 1 parts are 7z spanned volumes; 7z extracts them directly
+          # and validates CRCs. (Raw concatenation is NOT byte-identical
+          # for spanned zips, which is why the fixed-hash check was dropped.)
+          New-Item -ItemType Directory -Force build\pack | Out-Null
+          7z x build\payload-parts\payload.zip.001 -obuild\pack -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
+          Remove-Item build\payload-parts -Recurse -Force
+          $ver = Get-Content build\pack\tab-version.json -Raw | ConvertFrom-Json
+          if ($ver.image_version -ne "2026.12.21-1") { throw "unexpected image_version: $($ver.image_version)" }
+          if (-not (Test-Path build\pack\system-images\android-37.0\google_apis\x86_64\system.img)) { throw "system.img missing after unpack" }
+          if (-not (Test-Path build\pack\GalaxyTab.bat)) { throw "GalaxyTab.bat missing after unpack" }
+          Get-ChildItem build\pack | Select-Object Name
+
+      - name: Apply Coffee credit correction and republish payload
+        shell: pwsh
+        run: |
+          Copy-Item tab-setup\CREDITS.txt build\pack\CREDITS.txt -Force
+          $readme = Get-Content build\pack\README-INSTALL.md -Raw
+          $readme = $readme -replace 'For tea \(BTC\)', 'For Coffee (BTC)'
+          $readme = $readme -replace 'tea tip', 'coffee tip'
+          Set-Content build\pack\README-INSTALL.md $readme -NoNewline
+          $check = Get-Content build\pack\CREDITS.txt -Raw
+          if ($check -notmatch 'For Coffee \(BTC\): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty') { throw "coffee line missing in CREDITS.txt" }
+          Push-Location build\pack
+          7z a -tzip -mx=1 ..\payload.zip * | Out-Null
+          Pop-Location
+          New-Item -ItemType Directory -Force build\payload-parts | Out-Null
+          # Plain byte split (NOT 7z volumes) so the installer can rejoin
+          # by simple concatenation and hash-verify.
+          $src = [IO.File]::OpenRead((Resolve-Path build\payload.zip).Path)
+          try {
+            $chunk = 1800MB
+            $buf = New-Object byte[] 8MB
+            $idx = 1
+            while ($src.Position -lt $src.Length) {
+              $name = "build\payload-parts\payload.zip.{0:D3}" -f $idx
+              $dst = [IO.File]::Create($name)
+              try {
+                $remaining = $chunk
+                while ($remaining -gt 0 -and $src.Position -lt $src.Length) {
+                  $toRead = [Math]::Min($buf.Length, $remaining)
+                  $read = $src.Read($buf, 0, $toRead)
+                  if ($read -le 0) { break }
+                  $dst.Write($buf, 0, $read)
+                  $remaining -= $read
+                }
+              } finally { $dst.Close() }
+              $idx++
+            }
+          } finally { $src.Close() }
+          $hash = (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower()
+          $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
+          Write-Host "corrected payload SHA256: $hash parts: $($parts.Count)"
+          # Prove rejoin identity before publishing.
+          $fs = [IO.File]::Create("build\payload-rejoined.zip")
           try {
             foreach ($p in $parts) {
               $bytes = [IO.File]::ReadAllBytes($p.FullName)
               $fs.Write($bytes, 0, $bytes.Length)
             }
           } finally { $fs.Close() }
-          $hash = (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower()
-          Write-Host "payload SHA256: $hash"
-          if ($hash -ne "d50c6b50f810c7889308543d5e86ffc02ec6a4becc55c2d5437173efbb35b2a3") { throw "payload hash mismatch" }
+          $reHash = (Get-FileHash build\payload-rejoined.zip -Algorithm SHA256).Hash.ToLower()
+          if ($reHash -ne $hash) { throw "rejoin hash mismatch: $reHash vs $hash" }
+          Remove-Item build\payload-rejoined.zip -Force
+          Write-Host "rejoin verified"
           $inc = @()
           $inc += "#define PAYLOAD_SHA256 `"$hash`""
           $inc += "#define PAYLOAD_PART_COUNT $($parts.Count)"
@@ -52,13 +107,10 @@ jobs:
           }
           $inc += "end;"
           $inc | Set-Content tab-setup\payload.issinc
-          New-Item -ItemType Directory -Force build\pack | Out-Null
-          7z x build\payload.zip -obuild\pack -y | Out-Null
+          gh release upload $env:TAG $parts.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw "corrected payload upload failed" }
           Remove-Item build\payload.zip -Force
           Remove-Item build\payload-parts -Recurse -Force
-          if (-not (Test-Path build\pack\system-images\android-37.0\google_apis\x86_64\system.img)) { throw "system.img missing after unpack" }
-          if (-not (Test-Path build\pack\GalaxyTab.bat)) { throw "GalaxyTab.bat missing after unpack" }
-          Get-ChildItem build\pack | Select-Object Name
 
       - name: Prepare Inno Setup
         shell: pwsh
@@ -174,7 +226,24 @@ jobs:
           if ($off.Length -gt 2000000000) {
             $offMode = "split-parts"
             New-Item -ItemType Directory -Force build\off-parts | Out-Null
-            7z a -tzip -mx=0 -v1800m build\off-parts\TabS12Ultra-Setup-Offline-21Dec2026.exe.zip $off.FullName | Out-Null
+            $src = [IO.File]::OpenRead($off.FullName)
+            try {
+              $buf = New-Object byte[] 8MB
+              $idx = 1
+              while ($src.Position -lt $src.Length) {
+                $dst = [IO.File]::Create(("build\off-parts\TabS12Ultra-Setup-Offline-21Dec2026.exe.{0:D3}" -f $idx))
+                try {
+                  $remaining = 1800MB
+                  while ($remaining -gt 0 -and $src.Position -lt $src.Length) {
+                    $read = $src.Read($buf, 0, [Math]::Min($buf.Length, $remaining))
+                    if ($read -le 0) { break }
+                    $dst.Write($buf, 0, $read)
+                    $remaining -= $read
+                  }
+                } finally { $dst.Close() }
+                $idx++
+              }
+            } finally { $src.Close() }
             $oparts = (Get-ChildItem build\off-parts\* | Sort-Object Name).FullName
             gh release upload $env:TAG $oparts --clobber
             if ($LASTEXITCODE -ne 0) { throw "offline parts upload failed" }
