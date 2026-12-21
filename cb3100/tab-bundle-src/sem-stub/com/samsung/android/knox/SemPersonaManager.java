@@ -26,7 +26,18 @@ import java.util.List;
  */
 public class SemPersonaManager {
 
+    private static final SemPersonaManager INSTANCE = new SemPersonaManager();
+
     public SemPersonaManager() {
+    }
+
+    /**
+     * Singleton returned by the framework patch for
+     * getSystemService("persona") (apps cast the result non-null;
+     * the real Samsung persona service does not exist here).
+     */
+    public static SemPersonaManager getInstance() {
+        return INSTANCE;
     }
 
     /** Focused persona id; 0 = personal/owner space (no Knox focus). */
