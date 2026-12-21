@@ -1040,6 +1040,8 @@ waydroid shell -- sh -c 'ls -Z /system/framework/sem-stub.jar /system/framework/
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'app_process /system/bin android.os.SemSystemProperties' 2>&1 | head -5
 waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin com.samsung.android.feature.SemCscFeature' 2>&1 | head -5
+waydroid shell -- sh -c 'CLASSPATH=/system/framework/sem-stub.jar app_process /system/bin com.samsung.android.knox.SemPersonaManager' 2>&1 | head -5
+waydroid shell -- sh -c 'strings /system/framework/framework.jar 2>/dev/null | grep -E "SEM_INT|SEM_PLATFORM_INT|SEM_FIRST_SDK_INT" | sort -u' 2>&1 | head -5
 waydroid shell -- logcat -b main,system -d 2>&1 | grep -iE 'odrefresh|odsign|boot image|dex2oat|sem-stub|bootclasspath|ClassLinker' | head -60
 echo "== adbd probes =="
 waydroid shell -- ps -A 2>&1 | grep -E 'adbd' || echo "no adbd in ps"
@@ -1054,6 +1056,18 @@ echo "== logcat tail =="; timeout 15 waydroid logcat 2>&1 | tail -200
 echo "== focus window =="; waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5
 echo "== HOME role =="; waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1
 waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'
+echo "== launcher state =="
+waydroid shell -- pidof com.sec.android.app.launcher 2>&1; echo "launcher pidof rc=$?"
+waydroid shell -- cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME com.sec.android.app.launcher 2>&1 | tail -3
+waydroid shell -- dumpsys package com.sec.android.app.launcher 2>&1 | grep -E 'enabled|versionName|codePath' | head -10
+waydroid shell -- cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME org.lineageos.setupwizard 2>&1 | tail -3
+waydroid shell -- settings get global device_provisioned 2>&1
+waydroid shell -- settings get secure user_setup_complete 2>&1
+echo "== firstboot/provision processes =="
+ps aux 2>/dev/null | grep -E 's26-firstboot|s26-provision|s26-session|stage-overlay' | grep -v grep
+ls -ld /var/lib/s26 2>&1; ls -l /var/lib/s26/ 2>&1
+systemctl show s26-firstboot -p Result,ExecMainStatus,ActiveState,SubState 2>&1 | head -8
+journalctl -u s26-firstboot --no-pager -n 30 2>&1 | tail -30
 echo "== crash logcat =="; waydroid shell -- logcat -b crash -d 2>&1 | tail -300
 echo "== FATAL heads (main) =="; waydroid shell -- logcat -b main,system -d 2>&1 | grep -A3 "FATAL EXCEPTION" | head -120
 echo "== adbd state =="
@@ -1068,8 +1082,8 @@ find /var/lib/waydroid -maxdepth 5 -name adb_keys 2>/dev/null
 find /var/lib/waydroid -maxdepth 4 -type d -name misc 2>/dev/null
 ls -ln /var/lib/waydroid/data/misc/adb/ 2>&1; echo "host adb ls rc=$?"
 ls -ln /var/lib/waydroid/data/system 2>&1 | head -3
-echo "== provision log =="; cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40
-echo "== s26-session log =="; cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60
+echo "== provision log =="; ls -l /var/lib/s26/provision.log /var/log/s26-provision.log 2>&1; cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -120
+echo "== s26-session log =="; cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -200
 echo "== screencap =="
 waydroid shell -- screencap -p /data/local/tmp/cb3100-diag.png 2>&1; echo "screencap rc=$?"
 dhp=$(awk '$1=="lxc.mount.entry" && $4=="data" {print $3}' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null)
