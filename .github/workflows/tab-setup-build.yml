@@ -40,6 +40,8 @@ jobs:
               $fs.Write($bytes, 0, $bytes.Length)
             }
           } finally { $fs.Close() }
+          (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower() | Set-Content build\payload-hash.txt
+          $parts.Count | Set-Content build\payload-parts-count.txt
           New-Item -ItemType Directory -Force build\pack | Out-Null
           7z x build\payload.zip -obuild\pack -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
@@ -54,6 +56,22 @@ jobs:
       - name: Apply Coffee credit correction and republish payload
         shell: pwsh
         run: |
+          # Skip the slow re-zip/upload when the fetched payload is
+          # already Coffee-corrected; just regenerate payload.issinc.
+          $existingCredits = Get-Content build\pack\CREDITS.txt -Raw
+          if ($existingCredits -match 'For Coffee \(BTC\)') {
+            $hash = (Get-Content build\payload-hash.txt -Raw).Trim()
+            $count = [int](Get-Content build\payload-parts-count.txt -Raw).Trim()
+            $iss = "#define PAYLOAD_SHA256 `"$hash`"`n#define PAYLOAD_PARTS $count`nprocedure AddPayloadParts(const Page: TDownloadWizardPage);`nbegin`n"
+            for ($i = 1; $i -le $count; $i++) {
+              $name = "payload.zip.{0:d3}" -f $i
+              $iss += "  Page.Add('https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name', '$name', '');`n"
+            }
+            $iss += "end`n"
+            Set-Content tab-setup\payload.issinc $iss
+            Write-Host "Payload already Coffee-corrected; payload.issinc regenerated (hash $hash, $count parts)"
+            exit 0
+          }
           Copy-Item tab-setup\CREDITS.txt build\pack\CREDITS.txt -Force
           $readme = Get-Content build\pack\README-INSTALL.md -Raw
           $readme = $readme -replace 'For tea \(BTC\)', 'For Coffee (BTC)'
