@@ -25,4 +25,4 @@ First launch takes a few minutes while the Tab prepares itself (one time
 only). After that it starts like a normal app.
 
 Built by Omotoso Omotayo Olawande — https://github.com/ola1de
-For tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
+For Coffee (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
