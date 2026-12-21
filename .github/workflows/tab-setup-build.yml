@@ -34,9 +34,16 @@ jobs:
           # Run 1 parts are 7z spanned volumes; 7z extracts them directly
           # and validates CRCs. (Raw concatenation is NOT byte-identical
           # for spanned zips, which is why the fixed-hash check was dropped.)
+          # Run 1 wrapped payload.zip inside a spanned zip, so extraction
+          # is two-stage: volumes -> payload.zip -> contents.
+          New-Item -ItemType Directory -Force build\pack-stage | Out-Null
+          7z x build\payload-parts\payload.zip.001 -obuild\pack-stage -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "payload volume extraction failed" }
+          if (-not (Test-Path build\pack-stage\payload.zip)) { throw "payload.zip missing after volume extraction" }
           New-Item -ItemType Directory -Force build\pack | Out-Null
-          7z x build\payload-parts\payload.zip.001 -obuild\pack -y | Out-Null
+          7z x build\pack-stage\payload.zip -obuild\pack -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
+          Remove-Item build\pack-stage -Recurse -Force
           Remove-Item build\payload-parts -Recurse -Force
           $ver = Get-Content build\pack\tab-version.json -Raw | ConvertFrom-Json
           if ($ver.image_version -ne "2026.12.21-1") { throw "unexpected image_version: $($ver.image_version)" }
