@@ -279,11 +279,9 @@ begin
     RaiseException('Payload hash mismatch');
   end;
 
-  ExtractTemporaryFile('7za.exe');
-  SevenZip := ExpandConstant('{tmp}\7za.exe');
   WizardForm.StatusLabel.Caption := 'Installing your Tab (extracting, a few minutes)...';
   WizardForm.Update;
-  if (not Exec(SevenZip, 'x -y -o"' + ExpandConstant('{app}') + '" "' + Dest + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' + Dest + ''' -DestinationPath ''' + ExpandConstant('{app}') + ''' -Force"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
   begin
     MsgBox('Extracting the Tab files failed. Please make sure the install drive has enough free space and run this installer again.', mbError, MB_OK);
     RaiseException('Extraction failed');
