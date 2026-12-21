@@ -10,8 +10,10 @@
 #     replacements only take effect on container start.
 #  3. Tab identity props (tab.props, SM-X946B) + per-PC display/render
 #     props from s26-probe.
-#  4. Start the session, wait for boot_completed, run s26-provision
-#     (U installs, HOME, wallpaper, ringtone, speed-tier tuning).
+#  4. Provisioning only: s26-session owns session start + show-full-ui;
+#     its loop calls this script with S26_PROVISION_ONLY=1 after
+#     boot_completed, and this pass runs s26-provision (U installs,
+#     HOME, wallpaper, ringtone, speed-tier tuning).
 set -u
 
 STATE=/var/lib/s26
@@ -69,6 +71,14 @@ fi
 # note for THIS edition is still owed.
 NOTE_ONLY=0
 [ -f "$MARKER" ] && NOTE_ONLY=1
+# s26-session's session loop calls with S26_PROVISION_ONLY=1 once
+# Android is up: skip init/staging/props (already done by the
+# pre-session pass; re-staging while the container runs is unsafe)
+# and go straight to the provision pass in step 4.
+if [ "${S26_PROVISION_ONLY:-0}" = "1" ]; then
+    NOTE_ONLY=1
+    log "provision-only pass requested by s26-session"
+fi
 
 # Per-PC profile from s26-probe (runs before greetd).
 S26_WIDTH=1366; S26_HEIGHT=768; S26_RENDER_MODE=accelerated
@@ -137,7 +147,7 @@ fi
 
 fi  # NOTE_ONLY=0: init + overlay + props
 
-# --- 4. Session + provisioning ----------------------------------------------
+# --- 4. Provisioning (s26-session owns session start + UI) -----------------
 # In NOTE_ONLY mode this still runs: s26-provision pushes the edition
 # note for this edition and sets its marker, then firstboot exits fast
 # on later boots.
@@ -150,21 +160,21 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     log "done"
     exit 0
 fi
-# `waydroid session start` can block far beyond Android readiness
-# on first boot (run 50819091221: rc=124 after 900s while the lab
-# root polls already saw boot_completed=1; s26-session's later
-# start returned in 46s once the container was booted). Use a
-# short foreground start only to kick the container/session, then
-# let the root-form boot poll be ground truth. Close fd 9 for the
-# session-start child: the session manager daemon must not inherit
-# the firstboot flock fd, or it can hold the lock after firstboot
-# exits and block the s26-session retry. Polls use timeout OUTSIDE
-# sudo (`timeout N sudo -n waydroid ...`): sudoers allows
-# /usr/bin/waydroid, so `sudo -n timeout ...` does not match and
-# fails silently (run 50819091221 booted=0 for 300 polls).
-log "starting waydroid session (foreground kick, timeout 300s)"
-timeout 300 waydroid session start 9>&- >/dev/null 2>&1
-log "waydroid session start rc=$?"
+# firstboot must NOT start the Waydroid session. Run 50845045279:
+# the firstboot session-start client blocked past Android readiness
+# (lab boot_completed=1 at 17:01:08Z), the 300s timeout killed it,
+# Android went unreachable 17:04:49Z-17:20:11Z, and s26-session's
+# later foreground session start printed ready at 17:20:45Z but the
+# container froze again at 17:21:45Z with no show-full-ui client
+# connected and no provision retry in the session log. s26-session
+# now owns session start (backgrounded) + show-full-ui, and calls
+# this script with S26_PROVISION_ONLY=1 once boot_completed=1.
+if [ "${S26_PROVISION_ONLY:-0}" != "1" ]; then
+    log "session/provision deferred to s26-session session loop (firstboot does not start the session)"
+    log "done"
+    exit 0
+fi
+log "provision-only pass: waiting for boot_completed (s26-session owns session/UI)"
 if true; then
     booted=0
     # First boot (dexopt of the Tab app set) takes minutes on slow PCs;
@@ -207,10 +217,9 @@ if true; then
     else
         log "Android did not reach boot_completed; provisioning deferred to next boot"
     fi
-    # Leave the session running: s26-session reuses it for
-    # show-full-ui. Stopping here froze the container mid-handover
-    # in earlier runs.
-    log "leaving waydroid session running for s26-session"
+    # s26-session owns the session and show-full-ui client; this
+    # pass only provisions and must not stop the session.
+    log "provision-only pass complete; session/UI remain owned by s26-session"
 fi
 
 log "done"
