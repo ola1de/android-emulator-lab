@@ -62,12 +62,12 @@ jobs:
           if ($existingCredits -match 'For Coffee \(BTC\)') {
             $hash = (Get-Content build\payload-hash.txt -Raw).Trim()
             $count = [int](Get-Content build\payload-parts-count.txt -Raw).Trim()
-            $iss = "#define PAYLOAD_SHA256 `"$hash`"`n#define PAYLOAD_PARTS $count`nprocedure AddPayloadParts(const Page: TDownloadWizardPage);`nbegin`n"
+            $iss = "#define PAYLOAD_SHA256 `"$hash`"`n#define PAYLOAD_PART_COUNT $count`nprocedure AddPayloadParts(Page: TDownloadWizardPage);`nbegin`n"
             for ($i = 1; $i -le $count; $i++) {
               $name = "payload.zip.{0:d3}" -f $i
               $iss += "  Page.Add('https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name', '$name', '');`n"
             }
-            $iss += "end`n"
+            $iss += "end;`n"
             Set-Content tab-setup\payload.issinc $iss
             Write-Host "Payload already Coffee-corrected; payload.issinc regenerated (hash $hash, $count parts)"
             exit 0
