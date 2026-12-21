@@ -1098,7 +1098,8 @@ GUESTEOF
         ssh_guest 'sudo cat /tmp/cb3100-diag.png 2>/dev/null' > "$SHOTS/$prof-diag-android.png" 2>/dev/null || true
         [ -s "$SHOTS/$prof-diag-android.png" ] && echo "android screencap saved shots/$prof-diag-android.png" || echo "android screencap FAILED"
         echo "== waydroid log tail =="; ssh_guest 'tail -120 /var/lib/waydroid/waydroid.log 2>&1'
-        echo "== session log =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | grep -v '^STAGE' | tail -200"
+        echo "== session log (head) =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | grep -v '^STAGE' | head -150"
+        echo "== session log (tail) =="; ssh_sudo "cat /run/user/1000/s26-session.log 2>&1 | grep -v '^STAGE' | tail -200"
         echo "== dmesg tail =="; ssh_sudo "dmesg | tail -80"
       } > "$LOGS/android-diag-$prof.txt" 2>&1 || true
     fi
