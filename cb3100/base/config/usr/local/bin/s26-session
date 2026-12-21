@@ -42,18 +42,32 @@ if ! systemctl is-active --quiet waydroid-container.service; then
         systemctl start waydroid-container.service 2>/dev/null || true
 fi
 
-# Start the session ONCE and keep the container unfrozen while Android
-# first-boots (dexopt can take many minutes on slow PCs). Stopping the
-# session between retries freezes the container and stalls the boot.
-echo "waydroid session start $(date -Is)"
-timeout 900 waydroid session start || echo "session start reported problems (continuing)"
+# Start the session in the BACKGROUND and keep this loop free to
+# poll + connect the UI client. Run 50845045279: a foreground
+# `waydroid session start` printed "Android with user 0 is ready"
+# at 17:20:45Z but the loop never reached show-full-ui/provision;
+# the container froze at 17:21:45Z with no UI client connected.
+# The session-start client must never block the loop, and killing
+# it (timeout) tears the session down (Android unreachable
+# 17:04:49Z-17:20:11Z in the same run), so: background it, never
+# timeout-kill it, poll boot_completed with the root shell form,
+# start show-full-ui as soon as Android is up (keeps a UI client
+# connected), then run the provision-only firstboot pass.
+echo "waydroid session start (background) $(date -Is)"
+waydroid session start >/dev/null 2>&1 &
+SESSION_PID=$!
+echo "session-start client pid=$SESSION_PID"
 # 60min: first boot (boot-image regen + dexopt + provisioning U
 # installs) can exceed 30min on slow PCs; the old 1800s deadline
 # stopped the session (freezing Android) while first-boot proof
 # was still in flight (run 50770752961).
 deadline=$(( $(date +%s) + 3600 ))
-FIRSTBOOT_RETRIED=0
+PROVISION_ATTEMPTED=0
+UI_PID=""
+LAST_BC=""
+POLL_N=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
+    POLL_N=$((POLL_N + 1))
     # Root shell form, timeout OUTSIDE sudo (sudoers matches
     # /usr/bin/waydroid only; `sudo -n timeout ...` failed
     # silently in run 50819091221). s26-user waydroid shell fails
@@ -61,17 +75,30 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     # --details-to-stdout spam); root attach answers in every
     # observed state.
     bc=$(timeout 20 sudo -n waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-    echo "boot_completed=${bc:-?} $(date -Is)"
+    if [ "$bc" != "$LAST_BC" ] || [ $((POLL_N % 12)) -eq 0 ]; then
+        echo "boot_completed=${bc:-?} $(date -Is)"
+        LAST_BC="$bc"
+    fi
     if [ "$bc" = "1" ]; then
-        # If the pre-session firstboot pass did not complete
-        # provisioning (e.g. its session start raced container
-        # startup), run it once now that Android is up. The flock
-        # in s26-firstboot serializes instances; the marker check
-        # makes this a no-op after a successful provision.
-        if [ "$FIRSTBOOT_RETRIED" = "0" ] && [ ! -f /var/lib/s26/firstboot-done ]; then
-            FIRSTBOOT_RETRIED=1
-            echo "firstboot-done absent after boot_completed; re-running s26-firstboot $(date -Is)"
-            /usr/local/bin/s26-firstboot || echo "s26-firstboot retry reported problems (continuing)"
+        # Connect the UI client FIRST: with no show-full-ui client
+        # the container froze ~60s after ready (run 50845045279).
+        # show-full-ui blocks while the UI is up, so background it
+        # and supervise it below; provisioning then switches HOME
+        # to the Tab launcher under the live UI.
+        if [ -z "$UI_PID" ]; then
+            waydroid show-full-ui &
+            UI_PID=$!
+            echo "show-full-ui started pid=$UI_PID $(date -Is)"
+        fi
+        # Provision once Android is up: U installs + HOME role.
+        # The provision-only firstboot pass skips staging/session
+        # start, polls boot_completed, runs s26-provision and
+        # writes the marker only on provision rc=0.
+        if [ "$PROVISION_ATTEMPTED" = "0" ] && [ ! -f /var/lib/s26/firstboot-done ]; then
+            PROVISION_ATTEMPTED=1
+            echo "firstboot-done absent after boot_completed; running provision-only firstboot $(date -Is)"
+            S26_PROVISION_ONLY=1 /usr/local/bin/s26-firstboot || echo "provision-only firstboot reported problems (continuing)"
+            echo "provision-only firstboot finished $(date -Is); marker=$(test -f /var/lib/s26/firstboot-done && echo present || echo absent)"
         fi
         # Lab images only: adbd TCP for the test harness. Firstboot props
         # race the container auto-start, so enable explicitly once up.
@@ -82,15 +109,20 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
             touch "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" 2>/dev/null || true
             echo "lab: adbd TCP 5555 enabled"
         fi
-        # Fullscreen takeover: show-full-ui presents the Android UI as
-        # the single cage client. It blocks while the UI is up.
-        if waydroid show-full-ui; then
+    fi
+    # Supervise the UI client: clean exit ends the session;
+    # nonzero exit restarts it on the next poll.
+    if [ -n "$UI_PID" ] && ! kill -0 "$UI_PID" 2>/dev/null; then
+        wait "$UI_PID"
+        UI_RC=$?
+        UI_PID=""
+        if [ "$UI_RC" = "0" ]; then
             echo "Android UI exited cleanly"
             exit 0
         fi
-        echo "show-full-ui exited nonzero; retrying in 10s"
+        echo "show-full-ui exited rc=$UI_RC; restarting on next poll"
     fi
-    sleep 10
+    sleep 5
 done
 waydroid session stop 2>/dev/null || true
 
