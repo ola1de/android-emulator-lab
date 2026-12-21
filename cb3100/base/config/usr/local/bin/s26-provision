@@ -40,9 +40,12 @@ sudo -n chown s26:s26 "$(dirname "$LOG")" 2>/dev/null || true
 exec >>"$LOG" 2>&1
 echo "== s26-provision $(date -Is) =="
 
-# Timeout-wrapped waydroid shell: an untimed call against a frozen
-# container blocks forever.
-ws() { timeout 60 waydroid shell -- "$@"; }
+# Timeout-wrapped waydroid shell, root form (sudoers allows
+# /usr/bin/waydroid): root attach answers even while the container
+# is frozen; s26-user shell fails against a frozen container
+# (run 50795793372). An untimed call against a frozen container
+# blocks forever, hence timeout.
+ws() { sudo -n timeout 60 waydroid shell -- "$@"; }
 
 # Per-PC profile (written by s26-probe before greetd).
 TIER=unknown; RENDER=accelerated
@@ -88,8 +91,10 @@ PYEOF
             continue
         fi
         echo "-- install $pkg ($apk)"
-        if waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
+        if timeout 300 waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (waydroid)"
+        elif sudo -n timeout 300 waydroid app install "$path" >/tmp/s26-install.out 2>&1; then
+            echo "INSTALL OK $pkg (waydroid root)"
         elif adb install -r -g "$path" >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (adb fallback)"
         else
@@ -180,14 +185,14 @@ fi
 # 160 dpi: 1366x768 -> smallest-width 768dp = tablet layouts in Tab
 # apps (240 dpi would give 512dp = phone layouts). tab.props sets
 # ro.sf.lcd_density=160; wm density re-asserts it at runtime.
-waydroid shell wm density 160 2>/dev/null && echo "density set to 160 (tablet smallest-width)" || echo "wm density failed (lab to verify tablet layout)"
+ws wm density 160 2>/dev/null && echo "density set to 160 (tablet smallest-width)" || echo "wm density failed (lab to verify tablet layout)"
 # Freeform/multi-window: Samsung DeX proper depends on Samsung
 # framework services that do not exist in WayDroid-ATV — not faked.
 # These AOSP settings enable resizable freeform windows where the
 # image supports them; every line is best-effort and lab-verified.
-waydroid shell settings put global enable_freeform_support 1 2>/dev/null || true
-waydroid shell settings put global force_resizable_activities 1 2>/dev/null || true
-waydroid shell settings put global enable_non_resizable_multi_window 1 2>/dev/null || true
+ws settings put global enable_freeform_support 1 2>/dev/null || true
+ws settings put global force_resizable_activities 1 2>/dev/null || true
+ws settings put global enable_non_resizable_multi_window 1 2>/dev/null || true
 echo "freeform settings applied (best-effort; DeX behaviour lab-verified-or-not)"
 # S Pen: no S Pen hardware on this PC class — mouse/touchpad only.
 # Samsung Notes and other Tab apps receive pointer input; pen-only
@@ -200,17 +205,17 @@ if [ -d "$BUNDLE/media/wallpapers" ]; then
 fi
 if [ -n "$WALLPAPER" ] && [ -f "$WALLPAPER" ]; then
     adb push "$WALLPAPER" /sdcard/Download/tab-wallpaper.webp >/dev/null 2>&1 || true
-    waydroid shell cmd wallpaper set /sdcard/Download/tab-wallpaper.webp 2>/dev/null || \
+    ws cmd wallpaper set /sdcard/Download/tab-wallpaper.webp 2>/dev/null || \
         echo "wallpaper cmd unavailable; file left in Download for manual set"
 fi
-waydroid shell settings put system ringtone "content://media/internal/audio/media?title=Over%20the%20Horizon" 2>/dev/null || true
+ws settings put system ringtone "content://media/internal/audio/media?title=Over%20the%20Horizon" 2>/dev/null || true
 
 # --- Speed-tier tuning ------------------------------------------------------
 if [ "$TIER" = "slow" ]; then
     echo "slow stick: animation scale 0.5, background compile left lazy"
-    waydroid shell settings put global window_animation_scale 0.5 2>/dev/null || true
-    waydroid shell settings put global transition_animation_scale 0.5 2>/dev/null || true
-    waydroid shell settings put global animator_duration_scale 0.5 2>/dev/null || true
+    ws settings put global window_animation_scale 0.5 2>/dev/null || true
+    ws settings put global transition_animation_scale 0.5 2>/dev/null || true
+    ws settings put global animator_duration_scale 0.5 2>/dev/null || true
     # Deliberately no `cmd package compile` sweep: on slow flash the
     # compile writes cost more than they save; dexopt stays on-demand.
 fi
