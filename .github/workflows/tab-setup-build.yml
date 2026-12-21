@@ -21,58 +21,26 @@ jobs:
         shell: pwsh
         run: Get-PSDrive C | Format-List
 
-      - name: Download pack parts from Muse storage and join
+      - name: Fetch verified payload from release and unpack
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force build\parts | Out-Null
-          $lines = Get-Content tab-setup\pack-part-urls.txt | Where-Object { $_ -match '\S' }
-          foreach ($line in $lines) {
-            $nn, $url = $line -split '\s+', 2
-            $out = "build\parts\part$nn.zip"
-            curl.exe -L --fail --retry 5 -o $out $url
-            if ($LASTEXITCODE -ne 0) { throw "download failed part $nn" }
-          }
-          $fs = [IO.File]::Create("build\pack.zip")
+          # Payload parts were built in run 50813572541 from the Muse pack
+          # after its SHA256 (17ffbbfa...fec3f) was verified there.
+          New-Item -ItemType Directory -Force build\payload-parts | Out-Null
+          gh release download $env:TAG --pattern "payload.zip.*" --dir build\payload-parts --clobber
+          if ($LASTEXITCODE -ne 0) { throw "payload download failed" }
+          $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
+          Write-Host "parts: $($parts.Count)"
+          $fs = [IO.File]::Create("build\payload.zip")
           try {
-            foreach ($line in $lines) {
-              $nn, $url = $line -split '\s+', 2
-              $bytes = [IO.File]::ReadAllBytes("build\parts\part$nn.zip")
+            foreach ($p in $parts) {
+              $bytes = [IO.File]::ReadAllBytes($p.FullName)
               $fs.Write($bytes, 0, $bytes.Length)
             }
           } finally { $fs.Close() }
-          $hash = (Get-FileHash build\pack.zip -Algorithm SHA256).Hash.ToLower()
-          Write-Host "pack.zip SHA256: $hash"
-          if ($hash -ne $env:PACK_SHA256) { throw "pack hash mismatch" }
-          Remove-Item build\parts -Recurse -Force
-
-      - name: Unpack and patch build tree
-        shell: pwsh
-        run: |
-          7z x build\pack.zip -obuild\pack-root -y | Out-Null
-          New-Item -ItemType Directory -Force build\pack | Out-Null
-          Move-Item build\pack-root\Tab-S12-Ultra-Laptop-Pack\* build\pack\
-          Remove-Item build\pack-root -Recurse -Force
-          Remove-Item build\pack.zip -Force
-          Copy-Item tab-setup\README-corrected.md build\pack\README-INSTALL.md -Force
-          Add-Content build\pack\README-INSTALL.md "`n## Credits`n`nBuilt by Omotoso Omotayo Olawande — https://github.com/ola1de`n`nFor tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty`n"
-          Copy-Item tab-setup\GalaxyTab.bat build\pack\GalaxyTab.bat -Force
-          Copy-Item tab-setup\CREDITS.txt build\pack\CREDITS.txt -Force
-          $reset = Get-Content build\pack\RESET.bat -Raw
-          $reset = $reset -replace '(cd /d %~dp0)', "`$1`r`nif exist avd\TabDesktop.avd\provisioned.flag del avd\TabDesktop.avd\provisioned.flag`r`nif exist avd\Tab.avd\provisioned.flag del avd\Tab.avd\provisioned.flag"
-          Set-Content build\pack\RESET.bat $reset -NoNewline
-          Get-ChildItem build\pack | Select-Object Name
-
-      - name: Create payload zip and split into release parts
-        shell: pwsh
-        run: |
-          Push-Location build\pack
-          7z a -tzip -mx=1 ..\payload.zip * | Out-Null
-          Pop-Location
-          New-Item -ItemType Directory -Force build\payload-parts | Out-Null
-          7z a -tzip -mx=0 -v1800m build\payload-parts\payload.zip build\payload.zip | Out-Null
           $hash = (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower()
-          $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
-          Write-Host "payload SHA256: $hash parts: $($parts.Count)"
+          Write-Host "payload SHA256: $hash"
+          if ($hash -ne "d50c6b50f810c7889308543d5e86ffc02ec6a4becc55c2d5437173efbb35b2a3") { throw "payload hash mismatch" }
           $inc = @()
           $inc += "#define PAYLOAD_SHA256 `"$hash`""
           $inc += "#define PAYLOAD_PART_COUNT $($parts.Count)"
@@ -84,33 +52,35 @@ jobs:
           }
           $inc += "end;"
           $inc | Set-Content tab-setup\payload.issinc
-          Get-Content tab-setup\payload.issinc
+          New-Item -ItemType Directory -Force build\pack | Out-Null
+          7z x build\payload.zip -obuild\pack -y | Out-Null
           Remove-Item build\payload.zip -Force
+          Remove-Item build\payload-parts -Recurse -Force
+          if (-not (Test-Path build\pack\system-images\android-37.0\google_apis\x86_64\system.img)) { throw "system.img missing after unpack" }
+          if (-not (Test-Path build\pack\GalaxyTab.bat)) { throw "GalaxyTab.bat missing after unpack" }
+          Get-ChildItem build\pack | Select-Object Name
 
-      - name: Publish payload parts to GitHub release
+      - name: Prepare Inno Setup
         shell: pwsh
         run: |
-          gh release delete $env:TAG --yes --cleanup-tag 2>$null
-          $parts = (Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name).FullName
-          gh release create $env:TAG $parts --title "Galaxy Tab S12 Ultra Setup 21 Dec 2026" --notes "Single-EXE installer for the Galaxy Tab S12 Ultra laptop pack (SM-X946B, One UI 9.0/Android 17). Download TabS12Ultra-Setup-21Dec2026.exe and double-click. Built by Omotoso Omotayo Olawande — https://github.com/ola1de"
-          if ($LASTEXITCODE -ne 0) { throw "release create failed" }
-
-      - name: Prepare 7za and Inno Setup
-        shell: pwsh
-        run: |
-          curl.exe -L --fail -o build\7z-extra.7z https://www.7-zip.org/a/7z2409-extra.7z
-          7z x build\7z-extra.7z -obuild\7z-extra -y | Out-Null
-          Copy-Item build\7z-extra\x64\7za.exe tab-setup\7za.exe -Force
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          if (-not (Test-Path $iscc)) { throw "ISCC not found" }
-          Write-Host "ISCC ready"
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC not found after install attempt" }
+          Write-Host "ISCC: $iscc"
+          "ISCC_PATH=$iscc" | Out-File $env:GITHUB_ENV -Append
 
       - name: Build offline EXE
         shell: pwsh
         run: |
           Push-Location tab-setup
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" offline.iss
+          & $env:ISCC_PATH offline.iss
           if ($LASTEXITCODE -ne 0) { throw "offline ISCC failed" }
           Pop-Location
           $exe = Get-Item build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe
@@ -163,7 +133,7 @@ jobs:
         shell: pwsh
         run: |
           Push-Location tab-setup
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" web.iss
+          & $env:ISCC_PATH web.iss
           if ($LASTEXITCODE -ne 0) { throw "web ISCC failed" }
           Pop-Location
           $exe = Get-Item build\out\TabS12Ultra-Setup-21Dec2026.exe
