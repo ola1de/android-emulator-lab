@@ -10,6 +10,6 @@ firmware build X946BXXS3AZL3.
 
 If this project is useful to you and you would like to say thanks:
 
-For tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
+For Coffee (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
 
 Thank you.
