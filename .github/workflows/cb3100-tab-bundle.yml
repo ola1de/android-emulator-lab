@@ -66,17 +66,17 @@ jobs:
           # Samsung sem* methods on AOSP classes (UserHandle.semGetMyUserId
           # etc.) cannot be added by dex merge; smali-patch them into the
           # pinned WayDroid framework.jar. Pins must match base/build-image.sh
-          # A16_SYSTEM_URL. smali 3.0.9 jars sha256-pinned.
+          # A16_SYSTEM_URL. smali 3.0.10 jars sha256-pinned (assemble --api 29 = dex 039; 040+ needs 120-byte container header ART requires, smali emits 112).
           mkdir -p /tmp/smali && cd /tmp/smali
           dl() { curl -fsSL -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }
           GM=https://dl.google.com/dl/android/maven2/com/android/tools/smali
           MC=https://repo1.maven.org/maven2
-          dl smali.jar $GM/smali/3.0.9/smali-3.0.9.jar 98e917b1b1e4f5aa48e74c97fee786645725e9b79e9842e3d7e50f65896553f1
-          dl smali-baksmali.jar $GM/smali-baksmali/3.0.9/smali-baksmali-3.0.9.jar e7d0166945565a87f3997d1aea8779202dbb6cb0585a39ee20bab8a2f5ba87f6
-          dl smali-dexlib2.jar $GM/smali-dexlib2/3.0.9/smali-dexlib2-3.0.9.jar 8b547506f62f91d74b70f4beb4989b99e1ff61fc50b2525e9796ca35f0a351dc
-          dl smali-util.jar $GM/smali-util/3.0.9/smali-util-3.0.9.jar 4673762894ba4156081fc5c642f74d6e78aef8b1a9c7702d691e3171d8cc1153
+          dl smali.jar $GM/smali/3.0.10/smali-3.0.10.jar b54c34f7a1b769b1e637f8a26909c68f399c273f3e5cde3e308e91107c135305
+          dl smali-baksmali.jar $GM/smali-baksmali/3.0.10/smali-baksmali-3.0.10.jar 7d6578dfe5c44f1984b64268e91834432b0942d49e08186a501039dd92b58213
+          dl smali-dexlib2.jar $GM/smali-dexlib2/3.0.10/smali-dexlib2-3.0.10.jar 688dee6a46962a4dd1774b64be926534b0b6504bfd5d5c9f89c0f5af284f50c1
+          dl smali-util.jar $GM/smali-util/3.0.10/smali-util-3.0.10.jar cc2ef8349765644e4b15371f2c9f77d69b5412a094a38fe5fd992a124b7322fe
           dl guava.jar $MC/com/google/guava/guava/31.1-android/guava-31.1-android.jar 32ac2ed709d96d278b5d2e3e5cea178fa4939939c525fb647532f013308db309
-          dl jcommander.jar $MC/com/beust/jcommander/1.64/jcommander-1.64.jar 156be736199c990321d9ff77090b199629cfc9865e2d6c13f7cd291bb1641817
+          dl jcommander.jar $MC/org/jcommander/jcommander/1.85/jcommander-1.85.jar fa7552d2831a2b20778d86851d093edca68fbc0a77f792b6223110e4fae67a70
           dl antlr.jar $MC/org/antlr/antlr4-runtime/4.13.2/antlr4-runtime-4.13.2.jar dd3e8a13a2d669bf84fb8d834de35ce4875f27157698d206241ec8488aadcaf7
           dl jsr305.jar $MC/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7
           dl failureaccess.jar $MC/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26
