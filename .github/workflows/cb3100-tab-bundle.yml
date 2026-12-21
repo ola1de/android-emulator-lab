@@ -57,7 +57,45 @@ jobs:
           echo "$DEXSTR" | grep -q 'SemGameManager' || { echo "sem-stub dex missing SemGameManager"; exit 1; }
           echo "$DEXSTR" | grep -q 'SemDvfsManager' || { echo "sem-stub dex missing SemDvfsManager"; exit 1; }
           echo "$DEXSTR" | grep -q 'getSalesCode' || { echo "sem-stub dex missing getSalesCode"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemMultiWindowManager' || { echo "sem-stub dex missing SemMultiWindowManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemHoverPopupWindow' || { echo "sem-stub dex missing SemHoverPopupWindow"; exit 1; }
           echo "sem-stub.jar OK (bootclasspath stub dex verified)"
+      - name: Patch framework.jar with Samsung sem methods
+        run: |
+          set -euo pipefail
+          # Samsung sem* methods on AOSP classes (UserHandle.semGetMyUserId
+          # etc.) cannot be added by dex merge; smali-patch them into the
+          # pinned WayDroid framework.jar. Pins must match base/build-image.sh
+          # A16_SYSTEM_URL. smali 3.0.9 jars sha256-pinned.
+          mkdir -p /tmp/smali && cd /tmp/smali
+          dl() { curl -fsSL -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }
+          GM=https://dl.google.com/dl/android/maven2/com/android/tools/smali
+          MC=https://repo1.maven.org/maven2
+          dl smali.jar $GM/smali/3.0.9/smali-3.0.9.jar 98e917b1b1e4f5aa48e74c97fee786645725e9b79e9842e3d7e50f65896553f1
+          dl smali-baksmali.jar $GM/smali-baksmali/3.0.9/smali-baksmali-3.0.9.jar e7d0166945565a87f3997d1aea8779202dbb6cb0585a39ee20bab8a2f5ba87f6
+          dl smali-dexlib2.jar $GM/smali-dexlib2/3.0.9/smali-dexlib2-3.0.9.jar 8b547506f62f91d74b70f4beb4989b99e1ff61fc50b2525e9796ca35f0a351dc
+          dl smali-util.jar $GM/smali-util/3.0.9/smali-util-3.0.9.jar 4673762894ba4156081fc5c642f74d6e78aef8b1a9c7702d691e3171d8cc1153
+          dl guava.jar $MC/com/google/guava/guava/31.1-android/guava-31.1-android.jar 32ac2ed709d96d278b5d2e3e5cea178fa4939939c525fb647532f013308db309
+          dl jcommander.jar $MC/com/beust/jcommander/1.64/jcommander-1.64.jar 156be736199c990321d9ff77090b199629cfc9865e2d6c13f7cd291bb1641817
+          dl antlr.jar $MC/org/antlr/antlr4-runtime/4.13.2/antlr4-runtime-4.13.2.jar dd3e8a13a2d669bf84fb8d834de35ce4875f27157698d206241ec8488aadcaf7
+          dl jsr305.jar $MC/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7
+          dl failureaccess.jar $MC/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26
+          dl listenablefuture.jar $MC/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99
+          dl checker.jar $MC/org/checkerframework/checker-qual/3.12.0/checker-qual-3.12.0.jar ff10785ac2a357ec5de9c293cb982a2cbb605c0309ea4cc1cb9b9bc6dbe7f3cb
+          dl errorprone.jar $MC/com/google/errorprone/error_prone_annotations/2.11.0/error_prone_annotations-2.11.0.jar 721cb91842b46fa056847d104d5225c8b8e1e8b62263b993051e1e5a0137b7ec
+          dl j2objc.jar $MC/com/google/j2objc/j2objc-annotations/2.8/j2objc-annotations-2.8.jar f02a95fa1a5e95edb3ed859fd0fb7df709d121a35290eff8b74dce2ab7f4d6ed
+          cd "$GITHUB_WORKSPACE"
+          sudo apt-get update -qq && sudo apt-get install -y -qq erofs-utils >/dev/null
+          curl -fsSL -o /tmp/wd-system.zip "https://sourceforge.net/projects/waydroid-atv/files/images/system/waydroid_x86_64/lineage-23.2-20260717-VANILLA-waydroid_x86_64-system.zip/download"
+          unzip -q -o /tmp/wd-system.zip -d /tmp/wd-system
+          ls -lh /tmp/wd-system/
+          fsck.erofs --extract=/tmp/wdimg /tmp/wd-system/system.img >/dev/null
+          cp /tmp/wdimg/system/framework/framework.jar /tmp/framework.jar
+          sha256sum /tmp/framework.jar | tee cb3100/tab-bundle-src/framework-patched.source.sha256
+          python3 cb3100/tab-bundle-src/sem-patch/gen_patch.py
+          python3 cb3100/tab-bundle-src/sem-patch/patch_framework.py /tmp/framework.jar cb3100/tab-bundle-src/sem-stub.jar cb3100/tab-bundle-src/framework-patched.jar /tmp/smali
+          ls -lh cb3100/tab-bundle-src/framework-patched.jar
+          echo "framework-patched.jar OK (sem methods + stub dex, source sha pinned)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
         with:
@@ -93,7 +131,7 @@ jobs:
           Reassemble: cat part-* > tab-bundle-v2.zip (list parts explicitly, exclude parts.sha256)
           Verify: sha256 = $SHA
           Per-part hashes: parts.sha256
-          Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv + sem-stub.jar Samsung bootclasspath stub: SemSystemProperties/SemCscFeature/SemFloatingFeature), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
+          Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv + sem-stub.jar Samsung bootclasspath stub + framework-patched.jar with smali-patched Samsung sem methods), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
           Lab dispatch: tab_bundle_sha256 = $SHA
           EOF
           ls -lh parts/
