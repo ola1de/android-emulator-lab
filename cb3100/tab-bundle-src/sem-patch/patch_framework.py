@@ -28,7 +28,7 @@ MARKERS = [b"semGetMyUserId", b"semIsResumed", b"semGetCurrentUser",
            b"semDesktopModeEnabled", b"SEM_INT", b"SEM_PLATFORM_INT",
            b"SemPersonaManager", b"SemClipboardManager",
            b"SemEventDelegationManager", b"semclipboard",
-           b"semeventdelegator"]
+           b"semeventdelegator", b"SEM_ALL"]
 
 
 def run(cmd):
@@ -194,6 +194,42 @@ def patch_context_impl(smali_dir):
     return len(seen) == 2 and all(seen.values())
 
 
+def patch_userhandle_sem_all(smali_dir):
+    """Assign UserHandle.SEM_ALL = UserHandle.ALL in <clinit>.
+
+    The field declaration comes from sem-patch-spec.json
+    (EXTRA_FIELDS in gen_patch.py). A static final object field
+    appended without an initializer would stay null; HoneyBoard
+    passes SEM_ALL to Context.sendBroadcastAsUser (run
+    50819091221), so it must hold the real all-users handle. The
+    assignment is inserted immediately after ALL is stored, while
+    v0 still holds the new UserHandle(USER_ALL) instance.
+    Returns True when the field is present and assigned.
+    """
+    f = smali_dir / class_path("Landroid/os/UserHandle;")
+    if not f.is_file():
+        return False
+    text = f.read_text()
+    field_ref = "Landroid/os/UserHandle;->SEM_ALL:Landroid/os/UserHandle;"
+    if "SEM_ALL:Landroid/os/UserHandle;" not in text:
+        print("UserHandle SEM_ALL field declaration absent")
+        return False
+    if f"sput-object v0, {field_ref}" in text:
+        return True
+    anchor = "    sput-object v0, Landroid/os/UserHandle;->ALL:Landroid/os/UserHandle;"
+    if anchor not in text:
+        print("UserHandle ALL <clinit> anchor not found")
+        return False
+    text = text.replace(
+        anchor,
+        anchor + "\n\n    sput-object v0, " + field_ref,
+        1,
+    )
+    f.write_text(text)
+    print("UserHandle SEM_ALL assigned from ALL in <clinit>")
+    return True
+
+
 def main():
     fw_jar, stub_jar, out_jar, cp_dir = sys.argv[1:5]
     spec = json.loads(SPEC.read_text())
@@ -212,6 +248,7 @@ def main():
     patched = {}
     found = set()
     context_patched = False
+    userhandle_sem_all_patched = False
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         for info, data in entries:
@@ -246,6 +283,10 @@ def main():
                 changed = True
                 context_patched = True
                 print(f"{info.filename}: ContextImpl getSystemService Samsung-service checks prepended")
+            if patch_userhandle_sem_all(smali_dir):
+                changed = True
+                userhandle_sem_all_patched = True
+                print(f"{info.filename}: UserHandle SEM_ALL <clinit> assignment applied")
             if changed:
                 dex_out = td / (info.filename + ".out")
                 # Original framework dexes are dex 039 (header 112). ART
@@ -266,6 +307,9 @@ def main():
     if not context_patched:
         raise SystemExit("ContextImpl getSystemService patch not applied "
                          "(class or methods not found in framework.jar)")
+    if not userhandle_sem_all_patched:
+        raise SystemExit("UserHandle SEM_ALL patch not applied "
+                         "(field or <clinit> ALL anchor not found)")
     missing = sorted(set(spec) - found)
     required = {"Landroid/os/UserHandle;", "Landroid/app/Activity;",
                 "Landroid/app/ActivityManager;",
