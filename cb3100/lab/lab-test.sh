@@ -392,21 +392,49 @@ ssh_guest() {
 ssh_up() { ssh_guest true; }
 ssh_sudo() { ssh_guest "sudo -n $1" || ssh_guest "echo $SSH_PASS_USED | sudo -S $1"; }
 GUEST_ADB_SERIAL=""
+# App-proof transport: `waydroid shell` over ssh. adb handshake wedges
+# after adbd restarts (runs 50674060559/50707948060); waydroid shell is
+# proven reliable in diag. ADB_TARGET=wshell routes every adb_* helper
+# through wshell. adb itself is one-shot bonus evidence only.
+DATA_HOST_PATH=""
+wshell() { # run a command inside Android via waydroid shell over ssh
+  local cmd="$*" esc
+  esc=$(printf %s "$cmd" | sed "s/'/'\\\\''/g")
+  ssh_sudo "timeout 60 waydroid shell -- sh -c '$esc'" 2>/dev/null | tr -d '\r'
+}
+data_host_path() {
+  if [ -z "$DATA_HOST_PATH" ]; then
+    DATA_HOST_PATH=$(ssh_sudo "awk '\$1==\"lxc.mount.entry\" && \$4==\"data\" {print \$3}' /var/lib/waydroid/lxc/waydroid/config" 2>/dev/null | tr -d '\r' | head -1)
+    [ -z "$DATA_HOST_PATH" ] && DATA_HOST_PATH="/home/s26/.local/share/waydroid/data"
+  fi
+  printf %s "$DATA_HOST_PATH"
+}
 adb_shell() {
-  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 30 adb -s $GUEST_ADB_SERIAL shell $*" 2>/dev/null | tr -d '\r'
+  if [ "$ADB_TARGET" = "wshell" ]; then wshell "$@"
+  elif [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 30 adb -s $GUEST_ADB_SERIAL shell $*" 2>/dev/null | tr -d '\r'
   else adb -s "$ADB_TARGET" shell "$@" 2>/dev/null; fi
 }
 adb_logcat() {
-  if [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 60 adb -s $GUEST_ADB_SERIAL logcat $*" 2>/dev/null | tr -d '\r'
+  if [ "$ADB_TARGET" = "wshell" ]; then wshell logcat "$@"
+  elif [ "$ADB_TARGET" = "guest" ]; then ssh_sudo "timeout 60 adb -s $GUEST_ADB_SERIAL logcat $*" 2>/dev/null | tr -d '\r'
   else adb -s "$ADB_TARGET" logcat "$@" 2>/dev/null; fi
 }
 adb_install() { # $1 runner-side apk path
-  if [ "$ADB_TARGET" = "guest" ]; then
+  if [ "$ADB_TARGET" = "wshell" ]; then
+    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && timeout 300 ssh_sudo "waydroid app install /tmp/cb3100-install.apk"
+  elif [ "$ADB_TARGET" = "guest" ]; then
     ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && timeout 300 ssh_sudo "adb -s $GUEST_ADB_SERIAL install -r -g /tmp/cb3100-install.apk"
   else timeout 300 adb -s "$ADB_TARGET" install -r -g "$1"; fi
 }
 adb_screencap() {
-  if [ "$ADB_TARGET" = "guest" ]; then
+  if [ "$ADB_TARGET" = "wshell" ]; then
+    wshell screencap -p /data/local/tmp/cb3100-shot.png >/dev/null 2>&1 || true
+    local dhp; dhp=$(data_host_path)
+    ssh_sudo "cat $dhp/local/tmp/cb3100-shot.png" > "$SHOTS/$1.png" 2>/dev/null || true
+    if ! head -c 4 "$SHOTS/$1.png" 2>/dev/null | grep -q PNG; then
+      wshell "base64 /data/local/tmp/cb3100-shot.png" | tr -d '\r' | base64 -d > "$SHOTS/$1.png" 2>/dev/null || true
+    fi
+  elif [ "$ADB_TARGET" = "guest" ]; then
     ssh_sudo "timeout 30 adb -s $GUEST_ADB_SERIAL shell screencap -p /sdcard/cb3100-shot.png >/dev/null 2>&1; timeout 30 adb -s $GUEST_ADB_SERIAL pull /sdcard/cb3100-shot.png /tmp/cb3100-shot.png >/dev/null 2>&1; cat /tmp/cb3100-shot.png" > "$SHOTS/$1.png" 2>/dev/null || true
   else
     adb -s "$ADB_TARGET" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
@@ -928,110 +956,59 @@ GUESTEOF
   log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
 }
 
-wait_android() { # $1 profile [$2 max tries]
+wait_android() { # $1 profile [$2 budget seconds, default 2100]
   local prof="$1"
-  local tries="${2:-90}"
-  # No kiosk evidence (ssh down + getty boot): Android session cannot be
-  # up without a compositor; cap the wait so the matrix keeps moving.
-  if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ] && [ "$tries" -gt 18 ]; then tries=18; log "[$prof] ssh down; capping Android wait at ${tries} tries"; fi
-  # Preauth is PER PROFILE: each edition/profile boots a fresh /data, so
-  # a global "already set" flag would skip key authorization on PA.
-  local preauth_tries=0 adb_state=""
-  pkill -f "5556:" 2>/dev/null || true
-  for i in $(seq 1 $tries); do
-    # NOTE: no direct adb connect to QEMU hostfwd 5555 — adb registers it
-    # as emulator-5554/offline (nothing listens on guest :5555) and poisons
-    # later connects. Tunnel to the container IP only.
+  local budget="${2:-2100}"
+  # App-proof transport is `waydroid shell` over ssh (proven in diag).
+  # adb is recorded once as bonus evidence and never gates verdicts:
+  # repeated adbd restarts wedge the adb handshake (runs 50674060559 /
+  # 50707948060: guest tcp4 reached state=device, shell service then
+  # died with "error: closed"), while waydroid shell stays reliable.
+  # waydroid_ok := boot_completed=1 AND cmd activity get-current-user
+  # responds AND HOME role == com.sec.android.app.launcher. The budget
+  # covers firstboot provision (10min wait + Tab app installs >19min on
+  # runner): provision sets the HOME role when done.
+  if [ "$(vget "d['profiles'].get('$prof',{}).get('ssh_ok','')")" = "0" ] && [ "$budget" -gt 300 ]; then budget=300; log "[$prof] ssh down; capping Android wait at ${budget}s"; fi
+  local t_start deadline preauth_done=0 bc="" home="" user="" prov="" poll=0
+  t_start=$(now_s); deadline=$((t_start + budget))
+  ADB_STATE_BONUS=""; ADB_ID_BONUS=""
+  while [ "$(now_s)" -lt "$deadline" ]; do
+    poll=$((poll+1))
     if ssh_up; then
-      local bc; bc=$(ssh_sudo "waydroid shell -- getprop sys.boot_completed 2>/dev/null" | tr -d '\r')
-      if [ "$bc" = "1" ] && [ "$preauth_tries" -lt 3 ] && { [ "$preauth_tries" -eq 0 ] || [ "$adb_state" = "unauthorized" ] || [ "$adb_state" = "offline" ]; }; then
-        # adbd TCP: lab props in firstboot race the container auto-start,
-        # so adbd may never see service.adb.tcp.port. Enable explicitly
-        # once Android is up (lab images only; user images never run
-        # this). VANILLA user build: adbd requires RSA auth, so the
-        # runner key is pre-authorized first. An "unauthorized" adb
-        # state re-runs preauth (key rewrite + adbd restart), max 3.
-        log "[$prof] Android boot_completed=1 via ssh; adb preauth attempt $((preauth_tries+1)) (state=${adb_state:-none})"
-        adb_preauthorize "$prof"
-        preauth_tries=$((preauth_tries+1)); adb_state=""
+      bc=$(ssh_sudo "timeout 20 waydroid shell -- getprop sys.boot_completed" 2>/dev/null | tr -d '\r')
+      if [ "$bc" = "1" ] && [ "$preauth_done" = "0" ]; then
+        log "[$prof] Android boot_completed=1 via ssh; one-shot adb preauth (bonus evidence only, never gates)"
+        adb_preauthorize "$prof" || true
+        preauth_done=1
+        log "[$prof] adbd settle 30s after single restart"
+        sleep 30
+        local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
+        if [ -n "${wip:-}" ]; then
+          ssh_sudo "timeout 15 adb connect $wip:5555; adb devices" >>"$MAIN_LOG" 2>&1 || true
+          ADB_STATE_BONUS=$(ssh_sudo "adb devices" 2>/dev/null | tr -d '\r' | awk -v s="$wip:5555" '$1==s{print $2}' | head -1)
+          ADB_ID_BONUS=$(ssh_sudo "timeout 20 adb -s $wip:5555 shell id" 2>/dev/null | tr -d '\r' | head -1)
+          log "[$prof] adb bonus (one guest connect): state=${ADB_STATE_BONUS:-absent} id=${ADB_ID_BONUS:-empty}"
+        fi
       fi
-      local wip; wip=$(ssh_guest 'waydroid status 2>/dev/null | grep -i "IP address" | awk "{print \$NF}"' | tr -d '\r')
-      if [ -n "${wip:-}" ]; then
-        sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:$wip:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
-        sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no listener on runner 5556 after tunnel create (try $i)" >>"$MAIN_LOG"
-        adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true
-        timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
-        adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
-        if [ $((i % 3)) -eq 0 ] || [ "$i" -le 3 ]; then
-          {
-            echo "[$prof] adb devices (try $i, state=${adb_state:-absent}):"
-            adb devices 2>&1
-            echo "[$prof] adb shell id (try $i):"
-            adb -s "127.0.0.1:5556" shell id 2>&1
-          } >>"$MAIN_LOG" 2>&1
-        fi
-        log "[$prof] adb state try $i: ${adb_state:-absent}"
-        if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ]; then
-          # adbd may listen IPv6-only (ss shows *:5555, not 0.0.0.0:5555);
-          # retry the tunnel over the container IPv6 address.
-          local wip6; wip6=$(ssh_sudo "waydroid shell -- ip -6 addr show eth0 scope global" 2>/dev/null | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
-          if [ -z "${wip6:-}" ]; then
-            wip6=$(ssh_sudo "waydroid shell -- ip -6 addr show eth0 scope link" 2>/dev/null | grep inet6 | head -1 | awk '{print $2}' | cut -d/ -f1 | tr -d '\r')
-            [ -n "${wip6:-}" ] && wip6="$wip6%waydroid0"
-          fi
-          case "${wip6:-}" in *[!0-9a-fA-F:%]*|"") wip6="" ;; esac
-          if [ -n "${wip6:-}" ]; then
-            log "[$prof] adb offline on IPv4; trying IPv6 tunnel to [$wip6]:5555 (try $i)"
-            pkill -f "5556:" 2>/dev/null || true; sleep 1
-            sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -fN -L "5556:[$wip6]:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
-            sleep 2; adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true; timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
-            adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
-            log "[$prof] adb state after IPv6 tunnel (try $i): ${adb_state:-absent}"
-          fi
-        fi
-        if [ "$adb_state" = "offline" ] && [ "$preauth_tries" -ge 1 ] && [ $((i % 3)) -eq 0 ]; then
-          # vsock bridge fallback: preauth bridged guest 127.0.0.1:5555
-          # to container vsock adbd; tunnel runner -> guest loopback.
-          log "[$prof] adb offline; trying vsock-bridge tunnel via guest 127.0.0.1:5555 (try $i)"
-          pkill -f "5556:" 2>/dev/null || true; sleep 1
-          adb disconnect "127.0.0.1:5556" >/dev/null 2>&1 || true
-          sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes -fN -L "5556:127.0.0.1:5555" -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" >>"$MAIN_LOG" 2>&1 || true
-          sleep 2; ss -tlnp 2>/dev/null | grep ':5556' >>"$MAIN_LOG" 2>&1 || echo "[$prof] no 5556 listener after bridge tunnel (try $i)" >>"$MAIN_LOG"
-          timeout 20 adb connect "127.0.0.1:5556" >>"$MAIN_LOG" 2>&1 || true
-          adb_state=$(adb devices 2>/dev/null | awk '$1=="127.0.0.1:5556"{print $2}' | head -1)
-          log "[$prof] adb state after vsock-bridge tunnel (try $i): ${adb_state:-absent}"
-          { adb devices 2>&1; timeout 15 adb -s "127.0.0.1:5556" shell id 2>&1; } >>"$MAIN_LOG" 2>&1
-        fi
-        if timeout 15 adb -s "127.0.0.1:5556" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then ADB_TARGET="127.0.0.1:5556"; break; fi
-        if [ "$preauth_tries" -ge 1 ] && [ $((i % 2)) -eq 0 ] && [ "$adb_state" != "device" ]; then
-          # Guest-adb fallback (run 50674060559: guest adb tcp4 reached
-          # state=device while the runner ssh-tunnel handshake dies in
-          # adbd "connection terminated: read failed"). Fresh
-          # disconnect/connect per check; EVERY guest adb call is
-          # timeout-wrapped — a wedged transport after an adbd restart
-          # blocks `adb shell` forever otherwise (that hang burned
-          # run 50674060559 to the 350-min step timeout).
-          local gserial gid
-          gserial="${wip}:5555"
-          ssh_sudo "adb disconnect $gserial >/dev/null 2>&1; timeout 15 adb connect $gserial; adb devices" >>"$MAIN_LOG" 2>&1 || true
-          gid=$(ssh_sudo "timeout 20 adb -s $gserial shell id" 2>/dev/null | tr -d '\r' | head -1)
-          log "[$prof] guest-adb $gserial shell id: ${gid:-empty} (try $i)"
-          if printf '%s' "$gid" | grep -q 'uid='; then
-            if ssh_sudo "timeout 20 adb -s $gserial shell getprop sys.boot_completed" 2>/dev/null | tr -d '\r' | grep -q 1; then
-              ADB_TARGET="guest"; GUEST_ADB_SERIAL="$gserial"
-              jsetp "$prof" adb_route "guest-adb ($gserial; runner tunnel offline, guest adb device + shell id proven)"
-              log "[$prof] guest-adb route proven: $gserial device, shell id ok"
-              break
-            fi
-          fi
-        fi
+      if [ "$bc" = "1" ]; then
+        user=$(wshell cmd activity get-current-user | head -1 | tr -d ' \r')
+        home=$(wshell cmd role get-role-holders android.app.role.HOME | head -1 | tr -d ' \r')
+        prov=$(ssh_guest 'test -f /var/lib/s26/firstboot-done && echo DONE' 2>/dev/null | tr -d '\r')
+        log "[$prof] android poll $poll: boot_completed=1 user=${user:-none} home=${home:-none} provision=${prov:-pending} elapsed=$(( $(now_s) - t_start ))s"
+        case "$user" in ''|*[!0-9]*) : ;; *)
+          if [ "$home" = "com.sec.android.app.launcher" ]; then ADB_TARGET="wshell"; break; fi ;;
+        esac
+      else
+        [ $((poll % 4)) -eq 0 ] && log "[$prof] android poll $poll: boot_completed=${bc:-unreachable} elapsed=$(( $(now_s) - t_start ))s"
       fi
     fi
-    sleep 10
+    sleep 15
   done
   if [ -z "$ADB_TARGET" ]; then
     jsetp "$prof" waydroid_ok "0"; jsetp "$prof" live_container_started "0"
-    log "[$prof] Waydroid adb never up — capturing Android diagnostics via ssh"
+    jsetp "$prof" home_role "${home:-none}"; jsetp "$prof" current_user "${user:-none}"
+    jsetp "$prof" adb_state "${ADB_STATE_BONUS:-unproven} (bonus; transport=waydroid-shell)"
+    log "[$prof] Android home not proven via waydroid shell (boot_completed=${bc:-none} user=${user:-none} home=${home:-none}) — capturing Android diagnostics via ssh"
     if ssh_up; then
       local diag_script
       diag_script=$(cat <<'GUESTEOF'
@@ -1077,7 +1054,8 @@ echo "== logcat tail =="; timeout 15 waydroid logcat 2>&1 | tail -200
 echo "== focus window =="; waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5
 echo "== HOME role =="; waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1
 waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'
-echo "== crash logcat =="; waydroid shell -- logcat -b crash -d 2>&1 | tail -120
+echo "== crash logcat =="; waydroid shell -- logcat -b crash -d 2>&1 | tail -300
+echo "== FATAL heads (main) =="; waydroid shell -- logcat -b main,system -d 2>&1 | grep -A3 "FATAL EXCEPTION" | head -120
 echo "== adbd state =="
 waydroid shell -- getprop service.adb.tcp.port 2>&1
 waydroid shell -- getprop init.svc.adbd 2>&1
@@ -1093,10 +1071,11 @@ ls -ln /var/lib/waydroid/data/system 2>&1 | head -3
 echo "== provision log =="; cat /var/lib/s26/provision.log /var/log/s26-provision.log 2>/dev/null | tail -40
 echo "== s26-session log =="; cat /run/user/1000/s26-session.log /tmp/s26-session.log 2>/dev/null | tail -60
 echo "== screencap =="
-waydroid shell -- screencap -p /sdcard/cb3100-diag.png 2>&1; echo "screencap rc=$?"
-png=$(find /var/lib/waydroid -maxdepth 6 -name cb3100-diag.png 2>/dev/null | head -1)
-echo "host png path: ${png:-not-found}"
-[ -n "$png" ] && cp "$png" /tmp/cb3100-diag.png && ls -l /tmp/cb3100-diag.png
+waydroid shell -- screencap -p /data/local/tmp/cb3100-diag.png 2>&1; echo "screencap rc=$?"
+dhp=$(awk '$1=="lxc.mount.entry" && $4=="data" {print $3}' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null)
+[ -z "$dhp" ] && dhp=/home/s26/.local/share/waydroid/data
+echo "data host path: $dhp"
+cp "$dhp/local/tmp/cb3100-diag.png" /tmp/cb3100-diag.png 2>&1; ls -l /tmp/cb3100-diag.png 2>&1
 echo "diag DONE"; exit 0
 GUESTEOF
 )
@@ -1112,8 +1091,11 @@ GUESTEOF
     qemu_screendump "$prof-02-waydroid-failed"; return 1
   fi
   T_ANDROID=$(now_s)
-  jsetp "$prof" adb_state "device"
-  jsetp "$prof" adb_shell_id "$(adb_shell id | head -1)"
+  jsetp "$prof" adb_state "${ADB_STATE_BONUS:-unproven} (bonus; transport=waydroid-shell)"
+  jsetp "$prof" adb_shell_id "${ADB_ID_BONUS:-}"
+  jsetp "$prof" transport "waydroid-shell"
+  jsetp "$prof" home_role "$home"; jsetp "$prof" current_user "$user"
+  jsetp "$prof" provision_done_at_home "${prov:-pending}"
   jsetp "$prof" waydroid_ok "1"; jsetp "$prof" live_container_started "1"
   jsetp "$prof" adb_target "$ADB_TARGET"; jsetpn "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   [ -n "$CURRENT_EDITION" ] && jset_timing "$CURRENT_EDITION" "$prof" boot_to_android_home_s "$(elapsed "$T0")"
@@ -1332,11 +1314,15 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
       launch_s=$(( $(now_s) - lt0 ))
       pid=$(adb_shell pidof "$pkg" | tr -d '\r')
       adb_logcat -d > "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true
-      local fatal native
+      local fatal native crashbuf topact
       fatal=$(grep -c "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
       native=$(grep -ciE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
-      if [ -n "${pid:-}" ] && [ "${fatal:-0}" = "0" ]; then verdict="runs"; detail="pid=$pid"
-      elif [ -n "${pid:-}" ]; then verdict="crash-other"; detail="pid=$pid fatal=$fatal"
+      crashbuf=$(adb_logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
+      topact=$(adb_shell dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')
+      if [ -n "${pid:-}" ] && [ "${fatal:-0}" = "0" ]; then
+        if printf '%s' "$topact" | grep -q "$pkg"; then verdict="runs"; detail="pid=$pid top=$topact"
+        else verdict="no-window"; detail="pid=$pid top=${topact:-none} crashbuf=$crashbuf"; fi
+      elif [ -n "${pid:-}" ]; then verdict="crash-other"; detail="pid=$pid fatal=$fatal crashbuf=$crashbuf"
       elif [ "${native:-0}" != "0" ]; then verdict="crash-native"; detail=$(grep -iE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -2 | tr '\n' ' ' | cut -c1-300)
       elif [ "${fatal:-0}" != "0" ]; then verdict="crash-other"; detail=$(grep -A2 "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -3 | tr '\n' ' ' | cut -c1-300)
       elif ! printf '%s' "$launch" | grep -q '/'; then verdict="no-launcher"; detail="pid=none"
@@ -2360,7 +2346,7 @@ run_install_ip() {
     jset install private_wrong_x2_locked "$(vget "d['profiles'].get('IP1',{}).get('wrong_pass_all_locked','0')")"
     jset install private_recovery_unlock "$(vget "d['profiles'].get('IP1',{}).get('luks_unlock_ok','0')")"
     write_install_marker_linux IP1
-    if wait_android IP1 45; then
+    if wait_android IP1 1200; then
       wait_provisioned IP1 300 || true
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3
       adb_screencap IP1-02-installed-home || true
@@ -2376,7 +2362,7 @@ run_install_ip() {
   # Installed boot 2: main passphrase unlock + marker survival.
   if boot_installed IP2 "$IP_IMG" 0 correct "$LAB_INSTALL_PASS"; then
     jset install private_main_unlock "$(vget "d['profiles'].get('IP2',{}).get('luks_unlock_ok','0')")"
-    wait_android IP2 30 || true
+    wait_android IP2 900 || true
     if check_install_marker IP2 IP1; then jset install private_marker_survives "1"; else jset install private_marker_survives "0"; fi
     adb_screencap IP2-02-installed-home || true
   fi
