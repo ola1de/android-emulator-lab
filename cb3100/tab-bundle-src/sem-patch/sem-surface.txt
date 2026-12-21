@@ -4,6 +4,7 @@ invoke-static Landroid/database/sqlite/SQLiteDatabase;.semBackupDatabaseFile:(Lj
 invoke-static Landroid/database/sqlite/SQLiteDatabase;.semRestoreDatabaseFile:(Ljava/lang/String;Ljava/lang/String;)I
 invoke-static Landroid/graphics/Typeface;.semGetFontPathOfCurrentFontStyle:(Landroid/content/Context;I)Ljava/lang/String;
 invoke-static Landroid/graphics/Typeface;.semIsDefaultFontStyle:()Z
+invoke-virtual Landroid/media/AudioAttributes$Builder;.semAddAudioTag:(Ljava/lang/String;)Landroid/media/AudioAttributes$Builder;
 invoke-static Landroid/media/AudioManager;.semGetActiveStreamType:()I
 invoke-static Landroid/media/AudioManager;.semGetEarProtectLimit:()I
 invoke-static Landroid/media/AudioManager;.semGetStreamType:(I)I
