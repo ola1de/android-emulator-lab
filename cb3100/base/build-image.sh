@@ -848,6 +848,11 @@ EOF
         grep -aq 'SemSystemProperties' "${ov}/system/framework/framework.jar" \
             && log "framework.jar merge OK: stub dex present (SemSystemProperties)" \
             || die "staged framework.jar lacks SemSystemProperties stub dex"
+        # Samsung sem* methods on AOSP classes (UserHandle.semGetMyUserId)
+        # must be smali-patched in; a plain dex merge cannot add them.
+        grep -aq 'semGetMyUserId' "${ov}/system/framework/framework.jar" \
+            && log "framework.jar sem-patch OK: semGetMyUserId present" \
+            || die "staged framework.jar lacks semGetMyUserId (bundle framework-patched.jar not applied; contacts would crash)"
     else
         log "no Tab bundle; shipping without Tab apps"
     fi
