@@ -10,7 +10,11 @@ ConditionPathExists=!/var/lib/s26/firstboot-done
 Type=oneshot
 User=s26
 ExecStart=/usr/local/bin/s26-firstboot
-TimeoutStartSec=600
+# Provisioning (boot wait + Tab app installs) legitimately runs
+# past 10 minutes on slow PCs; 600s killed the unit instance
+# mid-provision. The script serializes instances with flock, so a
+# long budget here is safe.
+TimeoutStartSec=3600
 
 [Install]
 WantedBy=multi-user.target
