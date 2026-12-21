@@ -28,7 +28,7 @@ MARKERS = [b"semGetMyUserId", b"semIsResumed", b"semGetCurrentUser",
            b"semDesktopModeEnabled", b"SEM_INT", b"SEM_PLATFORM_INT",
            b"SemPersonaManager", b"SemClipboardManager",
            b"SemEventDelegationManager", b"semclipboard",
-           b"semeventdelegator", b"SEM_ALL"]
+           b"semeventdelegator", b"SEM_ALL", b"semAddAudioTag"]
 
 
 def run(cmd):
