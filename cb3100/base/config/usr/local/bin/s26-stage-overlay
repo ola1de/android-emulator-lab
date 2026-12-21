@@ -43,6 +43,7 @@ At image-build time build-image.sh calls this with --overlay pointing
 into the chroot tree so the overlay exists before first container start.
 """
 import argparse
+import hashlib
 import io
 import re
 import zipfile
@@ -433,6 +434,32 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, 
                 diag.append(f"framework merge: {fw_desc}")
         elif fw_raw is None:
             errors.append("framework.jar not found in system image for sem-stub dex merge")
+        # Prefer the bundle's pre-patched framework.jar: Samsung sem*
+        # methods on AOSP classes (UserHandle.semGetMyUserId etc.) cannot
+        # be added by dex merge (duplicate class definition loses), so the
+        # bundle workflow smali-patches them into the original dexes.
+        # Valid only when the recorded source sha256 matches this image's
+        # framework.jar; otherwise fall back to the plain merge above.
+        if fw_raw is not None and sem_stub_path:
+            fw_dir = Path(sem_stub_path).parent
+            patched_jar = fw_dir / "framework-patched.jar"
+            patched_sha_file = fw_dir / "framework-patched.source.sha256"
+            if patched_jar.is_file() and patched_sha_file.is_file():
+                want = patched_sha_file.read_text().split()[0].strip()
+                got = hashlib.sha256(fw_raw).hexdigest()
+                if want == got:
+                    cand = patched_jar.read_bytes()
+                    if b"semGetMyUserId" in cand and b"SemMultiWindowManager" in cand:
+                        fw_merged = cand
+                        fw_desc = (f"framework.jar pre-patched (sem methods + stub dex, "
+                                   f"source sha256 match, {len(cand)} bytes)")
+                        diag.append(f"framework merge: {fw_desc}")
+                    else:
+                        diag.append("framework merge: framework-patched.jar missing markers; using plain merge")
+                else:
+                    diag.append(f"framework merge: framework-patched.jar source sha mismatch (want {want[:12]} got {got[:12]}); using plain merge")
+            else:
+                diag.append("framework merge: no framework-patched.jar in bundle; using plain merge")
         if not patched_files and pb_patched is None:
             root_names = reader.listdir("/")
             diag.append(f"environ: image root entries: {root_names}")
@@ -482,6 +509,8 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, 
                 names = z.namelist()
             if not any(n.startswith("classes") and n.endswith(".dex") for n in names):
                 errors.append(f"staged {dst} has no dex entries")
+            if "pre-patched" in fw_desc and b"semGetMyUserId" not in dst.read_bytes():
+                errors.append(f"staged {dst} lost semGetMyUserId marker")
         staged.append(f"file system/framework/framework.jar ({fw_desc})")
     return staged, errors, diag
 
@@ -530,6 +559,8 @@ def main():
     for src_dir, dst_dir, pat in extras:
         if src_dir.is_dir():
             for f in sorted(src_dir.glob(pat)):
+                if f.name == "framework-patched.jar":
+                    continue  # consumed as framework.jar source, not staged as-is
                 if f.is_file():
                     if not args.check:
                         copy(f, dst_dir / f.name)
