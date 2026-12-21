@@ -67,6 +67,14 @@ begin
   else
     Lines := Lines + '[?] Could not read free disk space on C:. The Tab needs at least 22 GB free (35 GB is comfortable).' + #13#10;
 
+  if WizardSilent then
+  begin
+    RamS := '';
+    VtS := '';
+    WhpxS := '';
+  end
+  else
+  begin
   RamS := RunPS('[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)');
   RamGB := StrToIntDef(Copy(RamS, 1, Pos('.', RamS + '.') - 1), -1);
   if RamGB > 0 then
@@ -94,6 +102,7 @@ begin
     Lines := Lines + '[ACTION NEEDED] Windows Hypervisor Platform is OFF. Fix: press the Windows key, type "Turn Windows features on or off", tick "Windows Hypervisor Platform", click OK and restart if asked. You may continue now and fix it before first launch.' + #13#10
   else
     Lines := Lines + '[?] Could not confirm Windows Hypervisor Platform. If the Tab refuses to start later, turn it on via "Turn Windows features on or off" and restart.' + #13#10;
+  end;
 
   Lines := Lines + #13#10 + 'Items marked ACTION NEEDED do not stop this install, but the Tab will not start until they are fixed. The full guide is installed as README-INSTALL.md (Galaxy Tab Guide shortcut).';
   PreflightPage.RichEditViewer.Text := Lines;
