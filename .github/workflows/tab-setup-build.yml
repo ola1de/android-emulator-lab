@@ -39,9 +39,10 @@ jobs:
           New-Item -ItemType Directory -Force build\pack-stage | Out-Null
           7z x build\payload-parts\payload.zip.001 -obuild\pack-stage -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "payload volume extraction failed" }
-          if (-not (Test-Path build\pack-stage\payload.zip)) { throw "payload.zip missing after volume extraction" }
+          $inner = Get-ChildItem build\pack-stage -Recurse -Filter payload.zip | Select-Object -First 1
+          if (-not $inner) { Get-ChildItem build\pack-stage -Recurse | Select-Object FullName; throw "payload.zip missing after volume extraction" }
           New-Item -ItemType Directory -Force build\pack | Out-Null
-          7z x build\pack-stage\payload.zip -obuild\pack -y | Out-Null
+          7z x $inner.FullName -obuild\pack -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
           Remove-Item build\pack-stage -Recurse -Force
           Remove-Item build\payload-parts -Recurse -Force
