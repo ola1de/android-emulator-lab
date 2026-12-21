@@ -1,0 +1,303 @@
+name: Publish Tab S12 Ultra OFFLINE single-EXE installer
+
+# User decision 22 Dec 2026: offline only. No web installer.
+# Builds the proven offline EXE, silent test-installs it, splits it into
+# <=90MB parts on the release, and generates DOWNLOAD-SETUP.bat which
+# rejoins + hash-verifies it on the user's PC.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: tab-setup-v2026.12.21-1
+      EXE_NAME: TabS12Ultra-Setup-21Dec2026.exe
+      PART_SIZE: "90000000"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show disk space
+        shell: pwsh
+        run: Get-PSDrive C | Format-List
+
+      - name: Fetch verified payload from release and unpack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build\payload-parts | Out-Null
+          gh release download $env:TAG --pattern "payload.zip.*" --dir build\payload-parts --clobber
+          if ($LASTEXITCODE -ne 0) { throw "payload download failed" }
+          $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
+          Write-Host "payload parts: $($parts.Count)"
+          $fs = [IO.File]::Create("build\payload.zip")
+          try {
+            foreach ($p in $parts) {
+              $bytes = [IO.File]::ReadAllBytes($p.FullName)
+              $fs.Write($bytes, 0, $bytes.Length)
+            }
+          } finally { $fs.Close() }
+          $ph = (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "payload SHA256: $ph"
+          if ($ph -ne "bc989f537b5fb0fdf97f63356fbc8fa98743bf81ea8f20c46cf065cf0455d1b8") { throw "payload hash mismatch: $ph" }
+          New-Item -ItemType Directory -Force build\pack | Out-Null
+          7z x build\payload.zip -obuild\pack -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "payload extraction failed" }
+          Remove-Item build\payload.zip -Force
+          Remove-Item build\payload-parts -Recurse -Force
+          $ver = Get-Content build\pack\tab-version.json -Raw | ConvertFrom-Json
+          if ($ver.image_version -ne "2026.12.21-1") { throw "unexpected image_version: $($ver.image_version)" }
+          if (-not (Test-Path build\pack\system-images\android-37.0\google_apis\x86_64\system.img)) { throw "system.img missing after unpack" }
+          if (-not (Test-Path build\pack\GalaxyTab.bat)) { throw "GalaxyTab.bat missing after unpack" }
+          $credits = Get-Content build\pack\CREDITS.txt -Raw
+          if ($credits -notmatch 'For Coffee \(BTC\): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty') { throw "Coffee line missing in pack CREDITS.txt" }
+          if ($credits -match 'For tea') { throw "tea wording still in CREDITS.txt" }
+          $readme = Get-Content build\pack\README-INSTALL.md -Raw
+          if ($readme -match 'For tea \(BTC\)') { throw "tea wording still in README" }
+          Write-Host "payload verified, Coffee credits present"
+
+      - name: Prepare Inno Setup
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC not found after install attempt" }
+          Write-Host "ISCC: $iscc"
+          "ISCC_PATH=$iscc" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Build offline EXE
+        shell: pwsh
+        run: |
+          Push-Location tab-setup
+          & $env:ISCC_PATH offline.iss
+          if ($LASTEXITCODE -ne 0) { throw "offline ISCC failed" }
+          Pop-Location
+          Copy-Item build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe "build\out\$env:EXE_NAME" -Force
+          $exe = Get-Item "build\out\$env:EXE_NAME"
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "OFFLINE EXE size=$($exe.Length) sha256=$hash"
+          "$($exe.Length)|$hash" | Set-Content build\out\offline.txt
+
+      - name: Test-install offline EXE (silent) and uninstall
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "build\out\$env:EXE_NAME").Path
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test','/LOG=build\offline-install.log' -PassThru
+          if (-not $p.WaitForExit(1500000)) {
+            Get-Content build\offline-install.log -Tail 60 -ErrorAction SilentlyContinue
+            throw "offline install timed out after 25 min"
+          }
+          Write-Host "install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Get-Content build\offline-install.log -Tail 60 -ErrorAction SilentlyContinue; throw "offline install failed" }
+          $checks = @(
+            'C:\TabS12Test\emulator\emulator.exe',
+            'C:\TabS12Test\system-images\android-37.0\google_apis\x86_64\system.img',
+            'C:\TabS12Test\GalaxyTab.bat',
+            'C:\TabS12Test\CREDITS.txt',
+            'C:\TabS12Test\avd\Tab.ini',
+            'C:\TabS12Test\avd\TabDesktop.ini',
+            'C:\TabS12Test\avd\Tab.avd\config.ini',
+            'C:\TabS12Test\avd\TabDesktop.avd\config.ini',
+            'C:\TabS12Test\unins000.exe'
+          )
+          foreach ($c in $checks) { if (-not (Test-Path $c)) { throw "MISSING: $c" } }
+          $ini = Get-Content C:\TabS12Test\avd\Tab.ini -Raw
+          if ($ini -notmatch 'path=C:\\TabS12Test\\avd\\Tab\.avd') { throw "Tab.ini path wrong: $ini" }
+          $credits = Get-Content C:\TabS12Test\CREDITS.txt -Raw
+          if ($credits -notmatch 'Omotoso Omotayo Olawande') { throw "credits name missing" }
+          if ($credits -notmatch 'For Coffee \(BTC\): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty') { throw "Coffee line missing in installed CREDITS.txt" }
+          $readme = Get-Content C:\TabS12Test\README-INSTALL.md -Raw
+          if ($readme -notmatch '## Credits') { throw "README credits section missing" }
+          $lnk = @("$env:USERPROFILE\Desktop\Galaxy Tab (Desktop).lnk", "C:\Users\Public\Desktop\Galaxy Tab (Desktop).lnk") | Where-Object { Test-Path $_ }
+          if (-not $lnk) { throw "Desktop shortcut missing" }
+          Write-Host "shortcut found: $lnk"
+          $u = Start-Process 'C:\TabS12Test\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -PassThru
+          if (-not $u.WaitForExit(600000)) { throw "offline uninstall timed out after 10 min" }
+          Write-Host "uninstall exit: $($u.ExitCode)"
+          Start-Sleep -Seconds 5
+          if (Test-Path 'C:\TabS12Test\emulator\emulator.exe') { throw "uninstall left files behind" }
+          Write-Host "OFFLINE TEST PASSED"
+
+      - name: Split EXE into 90MB parts and generate DOWNLOAD-SETUP.bat
+        shell: pwsh
+        run: |
+          Remove-Item build\pack -Recurse -Force -ErrorAction SilentlyContinue
+          $exePath = (Resolve-Path "build\out\$env:EXE_NAME").Path
+          $info = (Get-Content build\out\offline.txt) -split '\|'
+          $exeSize = [int64]$info[0]; $exeHash = $info[1]
+          $partSize = [int64]$env:PART_SIZE
+          New-Item -ItemType Directory -Force build\exe-parts | Out-Null
+          $src = [IO.File]::OpenRead($exePath)
+          $partNames = @(); $partSizes = @()
+          try {
+            $buf = New-Object byte[] 8MB
+            $idx = 1
+            while ($src.Position -lt $src.Length) {
+              $name = "$env:EXE_NAME.{0:D3}" -f $idx
+              $dst = [IO.File]::Create("build\exe-parts\$name")
+              $written = 0
+              try {
+                $remaining = $partSize
+                while ($remaining -gt 0 -and $src.Position -lt $src.Length) {
+                  $read = $src.Read($buf, 0, [Math]::Min($buf.Length, $remaining))
+                  if ($read -le 0) { break }
+                  $dst.Write($buf, 0, $read)
+                  $remaining -= $read; $written += $read
+                }
+              } finally { $dst.Close() }
+              $partNames += $name; $partSizes += $written
+              $idx++
+            }
+          } finally { $src.Close() }
+          Write-Host "parts: $($partNames.Count)"
+          # Prove rejoin identity before publishing.
+          $fs = [IO.File]::Create("build\rejoined.exe")
+          try {
+            foreach ($n in $partNames) {
+              $bytes = [IO.File]::ReadAllBytes("build\exe-parts\$n")
+              $fs.Write($bytes, 0, $bytes.Length)
+            }
+          } finally { $fs.Close() }
+          $reHash = (Get-FileHash build\rejoined.exe -Algorithm SHA256).Hash.ToLower()
+          if ($reHash -ne $exeHash) { throw "rejoin hash mismatch: $reHash vs $exeHash" }
+          Remove-Item build\rejoined.exe -Force
+          Write-Host "rejoin verified: $reHash"
+          # Generate the one-click downloader.
+          $base = "https://github.com/ola1de/android-emulator-lab/releases/download/$env:TAG"
+          $lines = @()
+          $lines += '@echo off'
+          $lines += 'setlocal'
+          $lines += 'cd /d "%~dp0"'
+          $lines += 'title Galaxy Tab S12 Ultra - Setup downloader'
+          $lines += 'echo ============================================================'
+          $lines += 'echo  Galaxy Tab S12 Ultra on your laptop - offline installer'
+          $lines += 'echo  Built by Omotoso Omotayo Olawande - github.com/ola1de'
+          $lines += 'echo  For Coffee (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty'
+          $lines += 'echo ============================================================'
+          $lines += 'echo.'
+          $lines += "echo This downloads the installer in $($partNames.Count) small parts"
+          $lines += 'echo (about 4.8 GB total), joins them into ONE file:'
+          $lines += "echo   $env:EXE_NAME"
+          $lines += 'echo then checks it is complete and correct (SHA256).'
+          $lines += 'echo If it stops, just run this file again - finished parts'
+          $lines += 'echo are skipped and the current part resumes.'
+          $lines += 'echo Keep this window open until it says DONE.'
+          $lines += 'echo.'
+          $lines += "set `"EXPECTED=$exeHash`""
+          $lines += "if exist `"$env:EXE_NAME`" call :checkhash && goto :done"
+          for ($i = 0; $i -lt $partNames.Count; $i++) {
+            $lines += "call :get `"$($partNames[$i])`" $($partSizes[$i]) $($i + 1) || goto :fail"
+          }
+          $join = ($partNames | ForEach-Object { "`"$_`"" }) -join '+'
+          $lines += 'echo.'
+          $lines += 'echo Joining parts into one installer file...'
+          $lines += "copy /b $join `"$env:EXE_NAME`" >nul"
+          $lines += 'if errorlevel 1 goto :fail'
+          $lines += 'echo Checking the joined file (SHA256)...'
+          $lines += 'call :checkhash'
+          $lines += 'if errorlevel 1 goto :badhash'
+          $lines += 'echo Check passed. Cleaning up the parts...'
+          foreach ($n in $partNames) { $lines += "del `"$n`" >nul 2>nul" }
+          $lines += ':done'
+          $lines += 'echo.'
+          $lines += 'echo ============================================================'
+          $lines += 'echo  DONE. Now double-click this file to install:'
+          $lines += "echo    $env:EXE_NAME"
+          $lines += 'echo.'
+          $lines += 'echo  Windows may show a blue SmartScreen warning because the'
+          $lines += 'echo  installer is not code-signed. Click "More info", then'
+          $lines += 'echo  "Run anyway". The installer works fully offline.'
+          $lines += 'echo ============================================================'
+          $lines += 'pause'
+          $lines += 'exit /b 0'
+          $lines += ':get'
+          $lines += "echo Part %~3 of $($partNames.Count): %~1"
+          $lines += 'if exist "%~1" ('
+          $lines += '  for %%F in ("%~1") do if %%~zF==%~2 (echo   already downloaded, skipping & exit /b 0)'
+          $lines += ')'
+          $lines += "curl -L --fail --retry 10 --retry-delay 5 -C - -o `"%~1`" `"$base/%~1`""
+          $lines += 'if errorlevel 1 exit /b 1'
+          $lines += 'for %%F in ("%~1") do if not %%~zF==%~2 exit /b 1'
+          $lines += 'exit /b 0'
+          $lines += ':checkhash'
+          $lines += 'set "HASH="'
+          $lines += "for /f `"skip=1 tokens=*`" %%H in ('certutil -hashfile `"$env:EXE_NAME`" SHA256') do if not defined HASH set `"HASH=%%H`""
+          $lines += 'set "HASH=%HASH: =%"'
+          $lines += 'if /i "%HASH%"=="%EXPECTED%" exit /b 0'
+          $lines += 'exit /b 1'
+          $lines += ':badhash'
+          $lines += 'echo.'
+          $lines += 'echo The joined file did not pass the check, so it was NOT'
+          $lines += 'echo cleaned up. Delete the .exe file, then run this'
+          $lines += 'echo downloader again - it will re-check every part.'
+          $lines += 'pause'
+          $lines += 'exit /b 1'
+          $lines += ':fail'
+          $lines += 'echo.'
+          $lines += 'echo Download stopped (connection problem?). Nothing is lost:'
+          $lines += 'echo run this file again and it continues where it stopped.'
+          $lines += 'pause'
+          $lines += 'exit /b 1'
+          $lines | Set-Content build\exe-parts\DOWNLOAD-SETUP.bat -Encoding ascii
+          Write-Host "DOWNLOAD-SETUP.bat generated ($($lines.Count) lines)"
+          "$($partNames.Count)" | Set-Content build\out\part-count.txt
+
+      - name: Publish parts + downloader to release, update notes
+        shell: pwsh
+        run: |
+          $info = (Get-Content build\out\offline.txt) -split '\|'
+          $exeSize = [int64]$info[0]; $exeHash = $info[1]
+          $partCount = [int](Get-Content build\out\part-count.txt)
+          $files = (Get-ChildItem build\exe-parts\* | Sort-Object Name).FullName
+          gh release upload $env:TAG $files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "parts upload failed" }
+          $notes = @"
+          ## Galaxy Tab S12 Ultra laptop pack - OFFLINE single-EXE installer
+
+          **One file to click:** download ``DOWNLOAD-SETUP.bat`` from this release and double-click it. It downloads the installer parts, joins them into one file, verifies it, and tells you to double-click the installer. The installer itself works fully offline.
+
+          - Installer: ``$env:EXE_NAME``
+          - Size: $exeSize bytes
+          - SHA256: ``$exeHash``
+          - Delivered as $partCount parts of up to 90,000,000 bytes (``$env:EXE_NAME.001`` ... ) because the single EXE exceeds GitHub's 2GB per-asset limit. Rejoining the parts in order reproduces the EXE byte-for-byte (verified in CI).
+          - Silent test-install + uninstall passed in CI before publishing (shortcuts, AVD files, credits, uninstaller asserted).
+          - SmartScreen: the installer is unsigned, so Windows may show a blue warning. Click "More info" then "Run anyway".
+          - Installs to ``C:\TabS12`` by default, no admin needed. First launch prepares the Tab (a few minutes).
+
+          Built by Omotoso Omotayo Olawande - https://github.com/ola1de
+          For Coffee (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
+
+          Payload (pack contents) SHA256: bc989f537b5fb0fdf97f63356fbc8fa98743bf81ea8f20c46cf065cf0455d1b8 (payload.zip.* parts, image_version 2026.12.21-1, Tab build X946BXXS3AZL3).
+          "@
+          $notes | Set-Content build\notes.md
+          gh release edit $env:TAG --notes-file build\notes.md
+          if ($LASTEXITCODE -ne 0) { throw "release notes update failed" }
+          $summary = [ordered]@{
+            tag = $env:TAG
+            exe = [ordered]@{ name = $env:EXE_NAME; size = $exeSize; sha256 = $exeHash; part_count = $partCount; part_size = [int64]$env:PART_SIZE }
+            downloader = [ordered]@{ name = "DOWNLOAD-SETUP.bat"; url = "https://github.com/ola1de/android-emulator-lab/releases/download/$env:TAG/DOWNLOAD-SETUP.bat" }
+            release_url = "https://github.com/ola1de/android-emulator-lab/releases/tag/$env:TAG"
+            run_url = "https://github.com/ola1de/android-emulator-lab/actions/runs/$env:GITHUB_RUN_ID"
+          }
+          $summary | ConvertTo-Json -Depth 4 | Set-Content build\out\summary.json
+          Get-Content build\out\summary.json
+          "## Tab Setup OFFLINE publish" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          (Get-Content build\out\summary.json -Raw) | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tab-setup-offline-summary
+          path: build/out/summary.json
