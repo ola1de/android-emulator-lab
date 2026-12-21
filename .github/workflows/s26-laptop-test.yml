@@ -117,6 +117,10 @@ jobs:
             s26/assets/media/
             s26/assets/permissions/
             s26/assets/bootanim/
+            s26/assets/csc-files/
+            s26/assets/cameradata/
+            s26/assets/identity.txt
+            s26/assets/floating_feature.xml
             s26/assets/floating_feature.xml
             s26/assets/identity.txt
             s26/raw-framework.jar
