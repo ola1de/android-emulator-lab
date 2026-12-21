@@ -84,6 +84,9 @@ jobs:
           dl checker.jar $MC/org/checkerframework/checker-qual/3.12.0/checker-qual-3.12.0.jar ff10785ac2a357ec5de9c293cb982a2cbb605c0309ea4cc1cb9b9bc6dbe7f3cb
           dl errorprone.jar $MC/com/google/errorprone/error_prone_annotations/2.11.0/error_prone_annotations-2.11.0.jar 721cb91842b46fa056847d104d5225c8b8e1e8b62263b993051e1e5a0137b7ec
           dl j2objc.jar $MC/com/google/j2objc/j2objc-annotations/2.8/j2objc-annotations-2.8.jar f02a95fa1a5e95edb3ed859fd0fb7df709d121a35290eff8b74dce2ab7f4d6ed
+          dl antlr-runtime.jar $MC/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar ce3fc8ecb10f39e9a3cddcbb2ce350d272d9cd3d0b1e18e6fe73c3b9389c8734
+          dl stringtemplate.jar $MC/org/antlr/stringtemplate/3.2.1/stringtemplate-3.2.1.jar f66ce72e965e5301cb0f020e54d2ba6ad76feb91b3cbfc30dbbf00c06a6df6d7
+          dl antlr3.jar $MC/org/antlr/antlr/3.5.2/antlr-3.5.2.jar 5ac36c2acfb0a0f3d37dafe20b5b570f2643e2d000c648d44503c2738be643df
           cd "$GITHUB_WORKSPACE"
           sudo apt-get update -qq && sudo apt-get install -y -qq erofs-utils >/dev/null
           curl -fsSL -o /tmp/wd-system.zip "https://sourceforge.net/projects/waydroid-atv/files/images/system/waydroid_x86_64/lineage-23.2-20260717-VANILLA-waydroid_x86_64-system.zip/download"
