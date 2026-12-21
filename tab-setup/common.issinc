@@ -180,6 +180,8 @@ var
   GB: Double;
 begin
   Result := True;
+  if WizardSilent then
+    Exit;
   if CurPageID = PreflightPage.ID then
   begin
     if PreflightDiskKnown and (PreflightDiskGB < 22) then
