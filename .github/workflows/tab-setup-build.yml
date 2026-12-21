@@ -62,7 +62,7 @@ jobs:
           if ($existingCredits -match 'For Coffee \(BTC\)') {
             $hash = (Get-Content build\payload-hash.txt -Raw).Trim()
             $count = [int](Get-Content build\payload-parts-count.txt -Raw).Trim()
-            $iss = "#define PAYLOAD_SHA256 `"$hash`"`n#define PAYLOAD_PART_COUNT $count`nprocedure AddPayloadParts(Page: TDownloadWizardPage);`nbegin`n"
+            $iss = "const`n  PAYLOAD_SHA256 = '$hash';`n  PAYLOAD_PART_COUNT = $count;`nprocedure AddPayloadParts(Page: TDownloadWizardPage);`nbegin`n"
             for ($i = 1; $i -le $count; $i++) {
               $name = "payload.zip.{0:d3}" -f $i
               $iss += "  Page.Add('https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name', '$name', '');`n"
@@ -122,8 +122,9 @@ jobs:
           Remove-Item build\payload-rejoined.zip -Force
           Write-Host "rejoin verified"
           $inc = @()
-          $inc += "#define PAYLOAD_SHA256 `"$hash`""
-          $inc += "#define PAYLOAD_PART_COUNT $($parts.Count)"
+          $inc += "const"
+          $inc += "  PAYLOAD_SHA256 = '$hash';"
+          $inc += "  PAYLOAD_PART_COUNT = $($parts.Count);"
           $inc += "procedure AddPayloadParts(Page: TDownloadWizardPage);"
           $inc += "begin"
           foreach ($p in $parts) {
