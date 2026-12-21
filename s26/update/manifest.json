@@ -1,0 +1,23 @@
+{
+  "tab_build": "X946BXXS3AZL3",
+  "s26_build": "X946BXXS3AZL3",
+  "image_version": "2026.12.21-1",
+  "download_url": "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part00",
+  "download_parts": [
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part00",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part01",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part02",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part03",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part04",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part05",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part06",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part07",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part08",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part09",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part10",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part11",
+    "https://github.com/ola1de/android-emulator-lab/releases/download/s26-laptop-v2026.12.21-1/tab-system-image-2026.12.21-1.zip.part12"
+  ],
+  "sha256": "e0c0ba18579a1ee646fb6d835d72dfdb86d34dfe3516f4dc978852940ad2c974",
+  "notes": "First Tab S12 Ultra laptop image (SM-X946B, X946BXXS3AZL3, One UI 9.0 / Android 17). Samsung Settings, One UI Home, Gallery, My Files, Contacts, Phone, Calendar, Clock, Calculator, Voice Recorder and Camera verified in CI test runs 57-68."
+}
