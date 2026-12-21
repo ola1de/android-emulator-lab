@@ -1,0 +1,232 @@
+name: Build Tab S12 Ultra single-EXE installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: tab-setup-v2026.12.21-1
+      PACK_SHA256: 17ffbbfac0002d76d21520964de3b3af5fc32b27b09c4da298aa7427999fec3f
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show disk space
+        shell: pwsh
+        run: Get-PSDrive C | Format-List
+
+      - name: Download pack parts from Muse storage and join
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build\parts | Out-Null
+          $lines = Get-Content tab-setup\pack-part-urls.txt | Where-Object { $_ -match '\S' }
+          foreach ($line in $lines) {
+            $nn, $url = $line -split '\s+', 2
+            $out = "build\parts\part$nn.zip"
+            curl.exe -L --fail --retry 5 -o $out $url
+            if ($LASTEXITCODE -ne 0) { throw "download failed part $nn" }
+          }
+          $fs = [IO.File]::Create("build\pack.zip")
+          try {
+            foreach ($line in $lines) {
+              $nn, $url = $line -split '\s+', 2
+              $bytes = [IO.File]::ReadAllBytes("build\parts\part$nn.zip")
+              $fs.Write($bytes, 0, $bytes.Length)
+            }
+          } finally { $fs.Close() }
+          $hash = (Get-FileHash build\pack.zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "pack.zip SHA256: $hash"
+          if ($hash -ne $env:PACK_SHA256) { throw "pack hash mismatch" }
+          Remove-Item build\parts -Recurse -Force
+
+      - name: Unpack and patch build tree
+        shell: pwsh
+        run: |
+          7z x build\pack.zip -obuild\pack-root -y | Out-Null
+          New-Item -ItemType Directory -Force build\pack | Out-Null
+          Move-Item build\pack-root\Tab-S12-Ultra-Laptop-Pack\* build\pack\
+          Remove-Item build\pack-root -Recurse -Force
+          Remove-Item build\pack.zip -Force
+          Copy-Item tab-setup\README-corrected.md build\pack\README-INSTALL.md -Force
+          Add-Content build\pack\README-INSTALL.md "`n## Credits`n`nBuilt by Omotoso Omotayo Olawande — https://github.com/ola1de`n`nFor tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty`n"
+          Copy-Item tab-setup\GalaxyTab.bat build\pack\GalaxyTab.bat -Force
+          Copy-Item tab-setup\CREDITS.txt build\pack\CREDITS.txt -Force
+          $reset = Get-Content build\pack\RESET.bat -Raw
+          $reset = $reset -replace '(cd /d %~dp0)', "`$1`r`nif exist avd\TabDesktop.avd\provisioned.flag del avd\TabDesktop.avd\provisioned.flag`r`nif exist avd\Tab.avd\provisioned.flag del avd\Tab.avd\provisioned.flag"
+          Set-Content build\pack\RESET.bat $reset -NoNewline
+          Get-ChildItem build\pack | Select-Object Name
+
+      - name: Create payload zip and split into release parts
+        shell: pwsh
+        run: |
+          Push-Location build\pack
+          7z a -tzip -mx=1 ..\payload.zip * | Out-Null
+          Pop-Location
+          New-Item -ItemType Directory -Force build\payload-parts | Out-Null
+          7z a -tzip -mx=0 -v1800m build\payload-parts\payload.zip build\payload.zip | Out-Null
+          $hash = (Get-FileHash build\payload.zip -Algorithm SHA256).Hash.ToLower()
+          $parts = Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name
+          Write-Host "payload SHA256: $hash parts: $($parts.Count)"
+          $inc = @()
+          $inc += "#define PAYLOAD_SHA256 `"$hash`""
+          $inc += "#define PAYLOAD_PART_COUNT $($parts.Count)"
+          $inc += "procedure AddPayloadParts(Page: TDownloadWizardPage);"
+          $inc += "begin"
+          foreach ($p in $parts) {
+            $url = "https://github.com/ola1de/android-emulator-lab/releases/download/$env:TAG/$($p.Name)"
+            $inc += "  Page.Add('$url', '$($p.Name)', '');"
+          }
+          $inc += "end;"
+          $inc | Set-Content tab-setup\payload.issinc
+          Get-Content tab-setup\payload.issinc
+          Remove-Item build\payload.zip -Force
+
+      - name: Publish payload parts to GitHub release
+        shell: pwsh
+        run: |
+          gh release delete $env:TAG --yes --cleanup-tag 2>$null
+          $parts = (Get-ChildItem build\payload-parts\payload.zip.* | Sort-Object Name).FullName
+          gh release create $env:TAG $parts --title "Galaxy Tab S12 Ultra Setup 21 Dec 2026" --notes "Single-EXE installer for the Galaxy Tab S12 Ultra laptop pack (SM-X946B, One UI 9.0/Android 17). Download TabS12Ultra-Setup-21Dec2026.exe and double-click. Built by Omotoso Omotayo Olawande — https://github.com/ola1de"
+          if ($LASTEXITCODE -ne 0) { throw "release create failed" }
+
+      - name: Prepare 7za and Inno Setup
+        shell: pwsh
+        run: |
+          curl.exe -L --fail -o build\7z-extra.7z https://www.7-zip.org/a/7z2409-extra.7z
+          7z x build\7z-extra.7z -obuild\7z-extra -y | Out-Null
+          Copy-Item build\7z-extra\x64\7za.exe tab-setup\7za.exe -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "ISCC not found" }
+          Write-Host "ISCC ready"
+
+      - name: Build offline EXE
+        shell: pwsh
+        run: |
+          Push-Location tab-setup
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" offline.iss
+          if ($LASTEXITCODE -ne 0) { throw "offline ISCC failed" }
+          Pop-Location
+          $exe = Get-Item build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "OFFLINE EXE size=$($exe.Length) sha256=$hash"
+          "$($exe.Length)|$hash" | Set-Content build\out\offline.txt
+
+      - name: Test-install offline EXE (silent) and uninstall
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe).Path
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test' -Wait -PassThru
+          Write-Host "install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "offline install failed" }
+          $checks = @(
+            'C:\TabS12Test\emulator\emulator.exe',
+            'C:\TabS12Test\system-images\android-37.0\google_apis\x86_64\system.img',
+            'C:\TabS12Test\GalaxyTab.bat',
+            'C:\TabS12Test\CREDITS.txt',
+            'C:\TabS12Test\avd\Tab.ini',
+            'C:\TabS12Test\avd\TabDesktop.ini',
+            'C:\TabS12Test\avd\Tab.avd\config.ini',
+            'C:\TabS12Test\avd\TabDesktop.avd\config.ini',
+            'C:\TabS12Test\unins000.exe'
+          )
+          foreach ($c in $checks) { if (-not (Test-Path $c)) { throw "MISSING: $c" } }
+          $ini = Get-Content C:\TabS12Test\avd\Tab.ini -Raw
+          if ($ini -notmatch 'path=C:\\TabS12Test\\avd\\Tab\.avd') { throw "Tab.ini path wrong: $ini" }
+          $credits = Get-Content C:\TabS12Test\CREDITS.txt -Raw
+          if ($credits -notmatch 'Omotoso Omotayo Olawande') { throw "credits name missing" }
+          if ($credits -notmatch 'bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty') { throw "credits BTC missing" }
+          $readme = Get-Content C:\TabS12Test\README-INSTALL.md -Raw
+          if ($readme -notmatch '## Credits') { throw "README credits section missing" }
+          $lnk = @("$env:USERPROFILE\Desktop\Galaxy Tab (Desktop).lnk", "C:\Users\Public\Desktop\Galaxy Tab (Desktop).lnk") | Where-Object { Test-Path $_ }
+          if (-not $lnk) { throw "Desktop shortcut missing" }
+          Write-Host "shortcut found: $lnk"
+          $u = Start-Process 'C:\TabS12Test\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          Write-Host "uninstall exit: $($u.ExitCode)"
+          Start-Sleep -Seconds 5
+          if (Test-Path 'C:\TabS12Test\emulator\emulator.exe') { throw "uninstall left files behind" }
+          Write-Host "OFFLINE TEST PASSED"
+
+      - name: Free disk before web test
+        shell: pwsh
+        run: |
+          Remove-Item build\pack -Recurse -Force -ErrorAction SilentlyContinue
+          Get-PSDrive C | Format-List
+
+      - name: Build web EXE
+        shell: pwsh
+        run: |
+          Push-Location tab-setup
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" web.iss
+          if ($LASTEXITCODE -ne 0) { throw "web ISCC failed" }
+          Pop-Location
+          $exe = Get-Item build\out\TabS12Ultra-Setup-21Dec2026.exe
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "WEB EXE size=$($exe.Length) sha256=$hash"
+          "$($exe.Length)|$hash" | Set-Content build\out\web.txt
+
+      - name: Test-install web EXE (silent, downloads payload) and uninstall
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path build\out\TabS12Ultra-Setup-21Dec2026.exe).Path
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test2' -Wait -PassThru
+          Write-Host "install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "web install failed" }
+          $checks = @(
+            'C:\TabS12Test2\emulator\emulator.exe',
+            'C:\TabS12Test2\system-images\android-37.0\google_apis\x86_64\system.img',
+            'C:\TabS12Test2\GalaxyTab.bat',
+            'C:\TabS12Test2\CREDITS.txt',
+            'C:\TabS12Test2\avd\TabDesktop.avd\config.ini',
+            'C:\TabS12Test2\unins000.exe'
+          )
+          foreach ($c in $checks) { if (-not (Test-Path $c)) { throw "MISSING: $c" } }
+          $u = Start-Process 'C:\TabS12Test2\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          Write-Host "uninstall exit: $($u.ExitCode)"
+          Start-Sleep -Seconds 5
+          if (Test-Path 'C:\TabS12Test2\emulator\emulator.exe') { throw "uninstall left files behind" }
+          Write-Host "WEB TEST PASSED"
+
+      - name: Publish EXEs to release and summarise
+        shell: pwsh
+        run: |
+          $web = Get-Item build\out\TabS12Ultra-Setup-21Dec2026.exe
+          gh release upload $env:TAG $web.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw "web exe upload failed" }
+          $off = Get-Item build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe
+          $offMode = "single-asset"
+          if ($off.Length -gt 2000000000) {
+            $offMode = "split-parts"
+            New-Item -ItemType Directory -Force build\off-parts | Out-Null
+            7z a -tzip -mx=0 -v1800m build\off-parts\TabS12Ultra-Setup-Offline-21Dec2026.exe.zip $off.FullName | Out-Null
+            $oparts = (Get-ChildItem build\off-parts\* | Sort-Object Name).FullName
+            gh release upload $env:TAG $oparts --clobber
+            if ($LASTEXITCODE -ne 0) { throw "offline parts upload failed" }
+          } else {
+            gh release upload $env:TAG $off.FullName --clobber
+            if ($LASTEXITCODE -ne 0) { throw "offline exe upload failed" }
+          }
+          $offInfo = (Get-Content build\out\offline.txt) -split '\|'
+          $webInfo = (Get-Content build\out\web.txt) -split '\|'
+          $summary = [ordered]@{
+            tag = $env:TAG
+            web_exe = [ordered]@{ name = $web.Name; size = [int64]$webInfo[0]; sha256 = $webInfo[1]; url = "https://github.com/ola1de/android-emulator-lab/releases/download/$env:TAG/$($web.Name)" }
+            offline_exe = [ordered]@{ name = $off.Name; size = [int64]$offInfo[0]; sha256 = $offInfo[1]; publish_mode = $offMode }
+            release_url = "https://github.com/ola1de/android-emulator-lab/releases/tag/$env:TAG"
+          }
+          $summary | ConvertTo-Json -Depth 4 | Set-Content build\out\summary.json
+          Get-Content build\out\summary.json
+          "## Tab Setup build" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          (Get-Content build\out\summary.json -Raw) | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tab-setup-summary
+          path: build/out/summary.json
