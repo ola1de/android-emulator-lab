@@ -38,8 +38,11 @@ begin
 end;
 
 function FmtGB(const V: Double): String;
+var
+  T: Integer;
 begin
-  Result := FormatFloat('0.0', V) + ' GB';
+  T := Round(V * 10);
+  Result := IntToStr(T div 10) + '.' + IntToStr(T mod 10) + ' GB';
 end;
 
 procedure BuildPreflight;
@@ -259,7 +262,7 @@ begin
   try
     for I := 1 to PAYLOAD_PART_COUNT do
     begin
-      PartName := Format('payload.zip.%0.3d', [I]);
+      PartName := Format('payload.zip.%.3d', [I]);
       Part := ExpandConstant('{tmp}\') + PartName;
       Src := TFileStream.Create(Part, fmOpenRead or fmShareDenyWrite);
       try
