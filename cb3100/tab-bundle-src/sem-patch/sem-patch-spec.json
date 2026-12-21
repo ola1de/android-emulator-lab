@@ -283,6 +283,12 @@
    ".method public semSetActionModeMenuItemEnabled(IZ)V\n    .locals 0\n    return-void\n.end method"
   ]
  },
+ "Landroid/media/AudioAttributes$Builder;": {
+  "fields": [],
+  "methods": [
+   ".method public semAddAudioTag(Ljava/lang/String;)Landroid/media/AudioAttributes$Builder;\n    .locals 1\n    invoke-virtual {p0, p1}, Landroid/media/AudioAttributes$Builder;->addTag(Ljava/lang/String;)Landroid/media/AudioAttributes$Builder;\n    move-result-object v0\n    return-object v0\n.end method"
+  ]
+ },
  "Landroid/media/AudioDeviceInfo;": {
   "fields": [],
   "methods": [
