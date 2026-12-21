@@ -89,8 +89,11 @@ def main():
                     print(f"{info.filename}: {cls} +{len(add)} members")
             if changed:
                 dex_out = td / (info.filename + ".out")
-                run(["java", "-cp", cp, SMALI, "assemble", "--api", "36",
-                     "-o", str(dex_out), str(smali_dir)])
+                r = run(["java", "-cp", cp, SMALI, "assemble", "--api", "35",
+                         "-o", str(dex_out), str(smali_dir)])
+                if not dex_out.is_file() or dex_out.stat().st_size == 0:
+                    sys.stderr.write(r.stdout[-4000:] + r.stderr[-4000:])
+                    raise SystemExit(f"smali assemble produced no output for {info.filename}")
                 patched[info.filename] = dex_out.read_bytes()
                 print(f"{info.filename}: reassembled "
                       f"{len(data)} -> {len(patched[info.filename])} bytes")
