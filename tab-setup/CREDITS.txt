@@ -1,0 +1,15 @@
+Galaxy Tab S12 Ultra on your laptop
+====================================
+
+Built by Omotoso Omotayo Olawande
+GitHub: https://github.com/ola1de
+
+This pack runs a Galaxy Tab S12 Ultra (SM-X946B, One UI 9.0 / Android 17)
+on your Windows laptop, with Samsung software taken from the official Tab
+firmware build X946BXXS3AZL3.
+
+If this project is useful to you and you would like to say thanks:
+
+For tea (BTC): bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty
+
+Thank you.
