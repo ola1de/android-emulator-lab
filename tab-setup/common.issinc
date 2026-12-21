@@ -256,6 +256,7 @@ var
   Buf: AnsiString;
   N: Longint;
 begin
+  Log('Web installer: starting payload download (' + IntToStr(PAYLOAD_PART_COUNT) + ' parts)');
   DownloadPage.Clear;
   AddPayloadParts(DownloadPage);
   DownloadPage.Show;
@@ -294,7 +295,9 @@ begin
     Dst.Free;
   end;
 
+  Log('Web installer: payload joined, verifying SHA256');
   Hash := Lowercase(GetSHA256OfFile(Dest));
+  Log('Web installer: payload SHA256 = ' + Hash);
   if Hash <> PAYLOAD_SHA256 then
   begin
     MsgBox('The downloaded files did not pass the integrity check, so nothing was installed. Please run this installer again; if it keeps failing, tell the person who sent you this installer.', mbError, MB_OK);
@@ -303,11 +306,14 @@ begin
 
   WizardForm.StatusLabel.Caption := 'Installing your Tab (extracting, a few minutes)...';
   WizardForm.Update;
+  Log('Web installer: extracting payload to ' + ExpandConstant('{app}'));
   if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' + Dest + ''' -DestinationPath ''' + ExpandConstant('{app}') + ''' -Force"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
   begin
+    Log('Web installer: extraction failed, result code ' + IntToStr(ResultCode));
     MsgBox('Extracting the Tab files failed. Please make sure the install drive has enough free space and run this installer again.', mbError, MB_OK);
     RaiseException('Extraction failed');
   end;
+  Log('Web installer: extraction finished');
 end;
 #endif
 
