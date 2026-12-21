@@ -46,7 +46,7 @@ fi
 # first-boots (dexopt can take many minutes on slow PCs). Stopping the
 # session between retries freezes the container and stalls the boot.
 echo "waydroid session start $(date -Is)"
-waydroid session start || echo "session start reported problems (continuing)"
+timeout 900 waydroid session start || echo "session start reported problems (continuing)"
 # 60min: first boot (boot-image regen + dexopt + provisioning U
 # installs) can exceed 30min on slow PCs; the old 1800s deadline
 # stopped the session (freezing Android) while first-boot proof
@@ -54,7 +54,10 @@ waydroid session start || echo "session start reported problems (continuing)"
 deadline=$(( $(date +%s) + 3600 ))
 FIRSTBOOT_RETRIED=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
-    bc=$(timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+    # Root shell form: s26-user waydroid shell fails against a
+    # frozen container (run 50795793372 --details-to-stdout spam);
+    # root attach answers in every observed state.
+    bc=$(sudo -n timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     echo "boot_completed=${bc:-?} $(date -Is)"
     if [ "$bc" = "1" ]; then
         # If the pre-session firstboot pass did not complete
@@ -70,9 +73,9 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         # Lab images only: adbd TCP for the test harness. Firstboot props
         # race the container auto-start, so enable explicitly once up.
         if [ -f /etc/s26-lab-mode ] && [ ! -f "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" ]; then
-            waydroid shell -- setprop service.adb.tcp.port 5555 2>/dev/null || true
-            waydroid shell -- stop adbd 2>/dev/null || true
-            waydroid shell -- start adbd 2>/dev/null || true
+            sudo -n timeout 30 waydroid shell -- setprop service.adb.tcp.port 5555 2>/dev/null || true
+            sudo -n timeout 30 waydroid shell -- stop adbd 2>/dev/null || true
+            sudo -n timeout 30 waydroid shell -- start adbd 2>/dev/null || true
             touch "${XDG_RUNTIME_DIR:-/tmp}/s26-adbd-tcp-set" 2>/dev/null || true
             echo "lab: adbd TCP 5555 enabled"
         fi
