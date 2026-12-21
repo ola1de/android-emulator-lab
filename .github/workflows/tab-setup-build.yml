@@ -169,9 +169,13 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path build\out\TabS12Ultra-Setup-Offline-21Dec2026.exe).Path
-          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test' -Wait -PassThru
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test','/LOG=build\offline-install.log' -PassThru
+          if (-not $p.WaitForExit(1500000)) {
+            Get-Content build\offline-install.log -Tail 60 -ErrorAction SilentlyContinue
+            throw "offline install timed out after 25 min"
+          }
           Write-Host "install exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "offline install failed" }
+          if ($p.ExitCode -ne 0) { Get-Content build\offline-install.log -Tail 60 -ErrorAction SilentlyContinue; throw "offline install failed" }
           $checks = @(
             'C:\TabS12Test\emulator\emulator.exe',
             'C:\TabS12Test\system-images\android-37.0\google_apis\x86_64\system.img',
@@ -194,7 +198,8 @@ jobs:
           $lnk = @("$env:USERPROFILE\Desktop\Galaxy Tab (Desktop).lnk", "C:\Users\Public\Desktop\Galaxy Tab (Desktop).lnk") | Where-Object { Test-Path $_ }
           if (-not $lnk) { throw "Desktop shortcut missing" }
           Write-Host "shortcut found: $lnk"
-          $u = Start-Process 'C:\TabS12Test\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          $u = Start-Process 'C:\TabS12Test\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -PassThru
+          if (-not $u.WaitForExit(600000)) { throw "offline uninstall timed out after 10 min" }
           Write-Host "uninstall exit: $($u.ExitCode)"
           Start-Sleep -Seconds 5
           if (Test-Path 'C:\TabS12Test\emulator\emulator.exe') { throw "uninstall left files behind" }
@@ -222,9 +227,13 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path build\out\TabS12Ultra-Setup-21Dec2026.exe).Path
-          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test2' -Wait -PassThru
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\TabS12Test2','/LOG=build\web-install.log' -PassThru
+          if (-not $p.WaitForExit(1800000)) {
+            Get-Content build\web-install.log -Tail 60 -ErrorAction SilentlyContinue
+            throw "web install timed out after 30 min"
+          }
           Write-Host "install exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "web install failed" }
+          if ($p.ExitCode -ne 0) { Get-Content build\web-install.log -Tail 60 -ErrorAction SilentlyContinue; throw "web install failed" }
           $checks = @(
             'C:\TabS12Test2\emulator\emulator.exe',
             'C:\TabS12Test2\system-images\android-37.0\google_apis\x86_64\system.img',
@@ -234,7 +243,8 @@ jobs:
             'C:\TabS12Test2\unins000.exe'
           )
           foreach ($c in $checks) { if (-not (Test-Path $c)) { throw "MISSING: $c" } }
-          $u = Start-Process 'C:\TabS12Test2\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          $u = Start-Process 'C:\TabS12Test2\unins000.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -PassThru
+          if (-not $u.WaitForExit(600000)) { throw "web uninstall timed out after 10 min" }
           Write-Host "uninstall exit: $($u.ExitCode)"
           Start-Sleep -Seconds 5
           if (Test-Path 'C:\TabS12Test2\emulator\emulator.exe') { throw "uninstall left files behind" }
