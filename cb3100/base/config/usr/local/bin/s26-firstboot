@@ -141,20 +141,32 @@ fi  # NOTE_ONLY=0: init + overlay + props
 # In NOTE_ONLY mode this still runs: s26-provision pushes the edition
 # note for this edition and sets its marker, then firstboot exits fast
 # on later boots.
-# Every waydroid call here is timeout-wrapped: an untimed
-# `waydroid shell` against a frozen container blocks forever
-# (run 50748974142: firstboot stuck >35min after props, provision
-# never ran). Session start gets a generous but finite budget.
-log "starting waydroid session (timeout 240s)"
-timeout 240 waydroid session start >/dev/null 2>&1
-SESSION_RC=$?
-log "waydroid session start rc=$SESSION_RC"
-if [ "$SESSION_RC" = "0" ]; then
+# The systemd safety-net instance has no Wayland display and cannot
+# start a session (run 50770752961: rc=1); it must not consume the
+# provisioning attempt. Only the s26-session instance (inside cage,
+# WAYLAND_DISPLAY set) runs step 4.
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    log "no Wayland display (systemd instance); session/provision deferred to s26-session instance"
+    log "done"
+    exit 0
+fi
+# `waydroid session start` blocks until the session is ready, which
+# on first boot includes container start + boot-image regeneration
+# (run 50770752961: still blocked at 240s while Android reached
+# boot_completed at ~140s; killing the client froze the container
+# and provisioning was abandoned). Start it in the background and
+# poll boot_completed independently; every poll is timeout-wrapped
+# (an untimed waydroid shell against a frozen container blocks
+# forever, run 50748974142).
+log "starting waydroid session (background)"
+waydroid session start >/dev/null 2>&1 &
+log "waydroid session start launched (pid $!)"
+if true; then
     booted=0
     # First boot (dexopt of the Tab app set) takes minutes on slow PCs;
     # 60s was too short and provisioning silently deferred forever on
-    # single-boot lab profiles. Wait up to 10 minutes.
-    for i in $(seq 1 200); do
+    # single-boot lab profiles. Wait up to 15 minutes.
+    for i in $(seq 1 300); do
         if timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | grep -q 1; then
             booted=1; break
         fi
@@ -176,18 +188,25 @@ if [ "$SESSION_RC" = "0" ]; then
         timeout 1800 /usr/local/bin/s26-provision
         PROV_RC=$?
         log "s26-provision rc=$PROV_RC"
-        if touch "$MARKER" 2>/dev/null; then
-            log "firstboot-done marker written"
+        # Marker only on provision success: a failed provision must
+        # retry next boot, not be papered over (provision exits
+        # nonzero when HOME did not land on the Tab launcher).
+        if [ "$PROV_RC" = "0" ]; then
+            if touch "$MARKER" 2>/dev/null; then
+                log "firstboot-done marker written"
+            else
+                log "FAILED to write firstboot-done marker (state dir: $(ls -ld "$STATE" 2>&1))"
+            fi
         else
-            log "FAILED to write firstboot-done marker (state dir: $(ls -ld "$STATE" 2>&1))"
+            log "provision failed (rc=$PROV_RC); marker withheld, will retry next boot"
         fi
     else
         log "Android did not reach boot_completed; provisioning deferred to next boot"
     fi
-    timeout 60 waydroid session stop >/dev/null 2>&1 || true
-    log "waydroid session stopped"
-else
-    log "waydroid session start failed (rc=$SESSION_RC); will retry next boot"
+    # Leave the session running: s26-session reuses it for
+    # show-full-ui. Stopping here froze the container mid-handover
+    # in earlier runs.
+    log "leaving waydroid session running for s26-session"
 fi
 
 log "done"
