@@ -307,11 +307,18 @@ begin
   WizardForm.StatusLabel.Caption := 'Installing your Tab (extracting, a few minutes)...';
   WizardForm.Update;
   Log('Web installer: extracting payload to ' + ExpandConstant('{app}'));
-  if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' + Dest + ''' -DestinationPath ''' + ExpandConstant('{app}') + ''' -Force"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  ForceDirectories(ExpandConstant('{app}'));
+  if (not Exec('tar.exe', '-xf "' + Dest + '" -C "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
   begin
     Log('Web installer: extraction failed, result code ' + IntToStr(ResultCode));
     MsgBox('Extracting the Tab files failed. Please make sure the install drive has enough free space and run this installer again.', mbError, MB_OK);
     RaiseException('Extraction failed');
+  end;
+  if not FileExists(ExpandConstant('{app}\emulator\emulator.exe')) then
+  begin
+    Log('Web installer: extraction reported success but emulator.exe is missing');
+    MsgBox('Extracting the Tab files failed. Please make sure the install drive has enough free space and run this installer again.', mbError, MB_OK);
+    RaiseException('Extraction incomplete');
   end;
   Log('Web installer: extraction finished');
 end;
