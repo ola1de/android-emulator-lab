@@ -57,6 +57,28 @@ from pathlib import Path
 
 SEM_STUB_JAR = "sem-stub.jar"
 SEM_STUB_CP = "/system/framework/sem-stub.jar"
+
+
+def atomic_write_bytes(dst, data):
+    """Write data to dst atomically: temp file in dst's directory,
+    fsync, then os.replace. A concurrent reader (or a second staging
+    instance) never observes a truncated file."""
+    import os
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(dst.parent), prefix=dst.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)  # mkstemp is 0600; overlay files must stay world-readable
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 # Container-rootfs mirror paths init may read init.environ.rc from.
 ENVIRON_MIRRORS = ["/init.environ.rc", "/system/etc/init/hw/init.environ.rc"]
 # Image directories searched for init.environ.rc. The Waydroid system
@@ -484,8 +506,11 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, 
     for cand in sorted(targets):
         dst = overlay / cand.lstrip("/")
         if not check:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(targets[cand])
+            try:
+                atomic_write_bytes(dst, targets[cand].encode())
+            except Exception as exc:
+                errors.append(f"staging {dst} failed ({exc})")
+                continue
             if SEM_STUB_CP not in dst.read_text():
                 errors.append(f"staged {dst} does not contain {SEM_STUB_CP}")
                 continue
@@ -494,23 +519,50 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, 
     if pb_patched is not None:
         dst = overlay / "system" / "etc" / "classpaths" / "bootclasspath.pb"
         if not check:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(pb_patched)
-            if SEM_STUB_CP not in pb_jar_paths(dst.read_bytes()):
-                errors.append(f"staged {dst} does not carry {SEM_STUB_CP}")
+            try:
+                atomic_write_bytes(dst, pb_patched)
+            except Exception as exc:
+                errors.append(f"staging {dst} failed ({exc})")
+            else:
+                if SEM_STUB_CP not in pb_jar_paths(dst.read_bytes()):
+                    errors.append(f"staged {dst} does not carry {SEM_STUB_CP}")
         staged.append("file system/etc/classpaths/bootclasspath.pb "
                       f"(BOOTCLASSPATH + DEX2OATBOOTCLASSPATH {SEM_STUB_CP})")
     if fw_merged is not None:
         dst = overlay / "system" / "framework" / "framework.jar"
         if not check:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(fw_merged)
-            with zipfile.ZipFile(dst) as z:
-                names = z.namelist()
-            if not any(n.startswith("classes") and n.endswith(".dex") for n in names):
-                errors.append(f"staged {dst} has no dex entries")
-            if "pre-patched" in fw_desc and b"semGetMyUserId" not in dst.read_bytes():
-                errors.append(f"staged {dst} lost semGetMyUserId marker")
+            # Verify the merged jar in memory BEFORE touching the
+            # overlay, then write atomically (temp file in the same
+            # directory + os.replace). Run 50748974142: two racing
+            # firstboot instances ran this staging concurrently; a
+            # plain write_bytes truncate raced the ZipFile(dst)
+            # verification read and crashed staging with BadZipFile.
+            # Verification failures are recorded, never raised, and a
+            # bad candidate falls back to the plain dex merge bytes.
+            fw_ok = True
+            try:
+                with zipfile.ZipFile(io.BytesIO(fw_merged)) as z:
+                    names = z.namelist()
+                if not any(n.startswith("classes") and n.endswith(".dex") for n in names):
+                    errors.append("merged framework.jar candidate has no dex entries; not staging it")
+                    fw_ok = False
+                if "pre-patched" in fw_desc and b"semGetMyUserId" not in fw_merged:
+                    errors.append("pre-patched framework.jar candidate lost semGetMyUserId marker; not staging it")
+                    fw_ok = False
+            except Exception as exc:  # BadZipFile etc. — record, don't crash staging
+                errors.append(f"merged framework.jar candidate is not a readable zip ({exc}); not staging it")
+                fw_ok = False
+            if fw_ok:
+                try:
+                    atomic_write_bytes(dst, fw_merged)
+                    with zipfile.ZipFile(dst) as z:
+                        names = z.namelist()
+                    if not any(n.startswith("classes") and n.endswith(".dex") for n in names):
+                        errors.append(f"staged {dst} has no dex entries")
+                    if "pre-patched" in fw_desc and b"semGetMyUserId" not in dst.read_bytes():
+                        errors.append(f"staged {dst} lost semGetMyUserId marker")
+                except Exception as exc:
+                    errors.append(f"staging framework.jar failed ({exc}); overlay framework.jar left as-is")
         staged.append(f"file system/framework/framework.jar ({fw_desc})")
     return staged, errors, diag
 
