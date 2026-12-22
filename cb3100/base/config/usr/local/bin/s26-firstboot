@@ -144,7 +144,7 @@ props['ro.hardware.gralloc'], props['ro.hardware.egl'] = {
     'gbm-swift': ('gbm', 'swiftshader'),
     'default-mesa': ('default', 'mesa'),
     'minigbm': ('minigbm', 'mesa'),
-}.get(sys.argv[4], ('gbm', 'mesa'))
+}.get(sys.argv[4], ('default', 'swiftshader'))  # accelerated=software props, see s26-probe
 if os.path.exists('/etc/s26-lab-mode'):
     props['persist.adb.tcp.port'] = '5555'
     props['service.adb.tcp.port'] = '5555'
