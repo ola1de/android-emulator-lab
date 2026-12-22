@@ -95,14 +95,18 @@ PYEOF
         # Root first: run 50874132749 all 9 U installs landed via the
         # root fallback after the user-form attempt failed, wasting
         # time in a 25-minute provision pass.
-        if timeout 300 sudo -n waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
-            echo "INSTALL OK $pkg (waydroid root)"
-        elif timeout 300 waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
-            echo "INSTALL OK $pkg (waydroid)"
-        elif adb install -r -g "$path" 9>&- >/tmp/s26-install.out 2>&1; then
-            echo "INSTALL OK $pkg (adb fallback)"
-        else
-            echo "INSTALL FAIL $pkg"
+        # rc=0 is not proof: 'WayDroid session is stopped' exits 0
+        # for non-session users (run 51049206325 INSTALL OK x9, pm
+        # list absent). Verify via pm list after each attempt.
+        installed=0
+        for form in "sudo -n -u s26 waydroid app install" "sudo -n waydroid app install" "waydroid app install"; do
+            timeout 300 $form "$path" 9>&- >/tmp/s26-install.out 2>&1 || true
+            if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
+                echo "INSTALL OK $pkg ($form, pm-verified)"; installed=1; break
+            fi
+        done
+        if [ "$installed" = "0" ]; then
+            echo "INSTALL FAIL $pkg (pm list absent after attempts)"
             cat /tmp/s26-install.out
         fi
     done < /tmp/s26-u-apps.tsv
@@ -209,6 +213,10 @@ if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
     echo "top activity after launcher start: $(ws dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')"
     echo "launcher pid: $(ws pidof "$HOME_PKG" 2>/dev/null | tr -d '\r')"
     echo "HOME holders final: $(holders)"
+    # Setup wizard stays top while launcher crash-loops; disable it
+    # once HOME is Samsung so home is what the user sees.
+    ws pm disable org.lineageos.setupwizard >/dev/null 2>&1 || true
+    ws am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
     [ "$(holders | head -1)" = "$HOME_PKG" ] && HOME_OK=1
     echo "HOME_OK=$HOME_OK"
 else
