@@ -21,6 +21,11 @@ public class SemWindowManager {
         return INSTANCE;
     }
 
+    /** Launcher IconBaseInfo.<clinit> (run 50973396462 FATAL). Density dpi. */
+    public int getUserDensity() {
+        return 240;
+    }
+
     public boolean isFolded() {
         return false;
     }
