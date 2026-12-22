@@ -258,7 +258,12 @@ def shared_bind():
 
 RENDER_PROPS = {
     "software": ("default", "swiftshader"),
-    "accelerated": ("gbm", "mesa"),
+    # accelerated cfg gbm/mesa PROVEN to crash hwcomposer
+    # (get_buffer_metadata_cros, runs 50973396462/51049206325 PA);
+    # software cfg default/swiftshader PROVEN ui_connect=1 (OA
+    # 51049206325). Default therefore software props until a faster
+    # variant (default-mesa/minigbm lab) proves ui_connect=1.
+    "accelerated": ("default", "swiftshader"),
     # Lab variants (run 50973396462: gbm buffers SIGSEGV in hwcomposer
     # get_buffer_metadata_cros on presentDisplay). cros = minigbm_cros
     # metadata path; gbm-swift/default-mesa isolate gralloc vs egl.
