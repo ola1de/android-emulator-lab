@@ -101,6 +101,12 @@
    ".method public semChangeHostIds([II)V\n    .locals 0\n    return-void\n.end method"
   ]
  },
+ "Landroid/appwidget/AppWidgetProviderInfo;": {
+  "fields": [
+   ".field public semConfigure:Landroid/content/ComponentName;"
+  ],
+  "methods": []
+ },
  "Landroid/bluetooth/BluetoothAdapter;": {
   "fields": [],
   "methods": [
