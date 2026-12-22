@@ -98,6 +98,7 @@ PYEOF
         # rc=0 is not proof: 'WayDroid session is stopped' exits 0
         # for non-session users (run 51049206325 INSTALL OK x9, pm
         # list absent). Verify via pm list after each attempt.
+        cp "$path" /tmp/s26-install.apk 2>/dev/null && chmod 644 /tmp/s26-install.apk && path=/tmp/s26-install.apk
         installed=0
         for form in "sudo -n -u s26 waydroid app install" "sudo -n waydroid app install" "waydroid app install"; do
             timeout 300 $form "$path" 9>&- >/tmp/s26-install.out 2>&1 || true
