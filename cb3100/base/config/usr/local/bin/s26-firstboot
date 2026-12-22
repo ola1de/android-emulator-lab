@@ -138,12 +138,13 @@ if os.path.exists(sys.argv[1]):
             props[k.strip()] = v.strip()
 props['persist.waydroid.width'] = sys.argv[2]
 props['persist.waydroid.height'] = sys.argv[3]
-if sys.argv[4] == 'software':
-    props['ro.hardware.gralloc'] = 'default'
-    props['ro.hardware.egl'] = 'swiftshader'
-else:
-    props['ro.hardware.gralloc'] = 'gbm'
-    props['ro.hardware.egl'] = 'mesa'
+props['ro.hardware.gralloc'], props['ro.hardware.egl'] = {
+    'software': ('default', 'swiftshader'),
+    'cros': ('cros', 'mesa'),
+    'gbm-swift': ('gbm', 'swiftshader'),
+    'default-mesa': ('default', 'mesa'),
+    'minigbm': ('minigbm', 'mesa'),
+}.get(sys.argv[4], ('gbm', 'mesa'))
 if os.path.exists('/etc/s26-lab-mode'):
     props['persist.adb.tcp.port'] = '5555'
     props['service.adb.tcp.port'] = '5555'
