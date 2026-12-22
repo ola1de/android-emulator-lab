@@ -113,7 +113,7 @@ jobs:
           for d in classes*.dex; do
             java -cp '/tmp/smali/*' com.android.tools.smali.baksmali.Main disassemble -o "$d.smali" "$d" >/dev/null 2>&1 || continue
             f="$d.smali/android/hardware/devicestate/DeviceStateManager.smali"
-            if [ -f "$f" ]; then grep -n '^\.method' "$f" | head -20; grep -q '^\.method public constructor <init>()V' "$f" && FOUND=1; fi
+            if [ -f "$f" ]; then grep -n '^\.method' "$f" | head -20; grep -Eq '^\.method public constructor (whitelist )?<init>\(\)V' "$f" && FOUND=1; fi
           done
           cd "$GITHUB_WORKSPACE"
           [ "$FOUND" = "1" ] || { echo "VERIFY FAIL: DeviceStateManager <init>()V definition absent from framework-patched.jar"; exit 1; }
