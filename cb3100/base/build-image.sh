@@ -107,6 +107,7 @@ WAYDROID_TYPE="${WAYDROID_TYPE:-VANILLA}"
 WAYDROID_INIT_AT_BUILD="${WAYDROID_INIT_AT_BUILD:-1}"
 FLEEX_ONLY="${FLEEX_ONLY:-0}"
 LAB_MODE="${LAB_MODE:-0}"
+LAB_RENDER="${LAB_RENDER:-}"  # lab-only GPU variant, baked to /etc/s26-lab-render in LAB_MODE hook only
 OUTPUT="${OUTPUT:-user}"
 # EDITION is required with NO silent default: the two editions differ in
 # whether user data is encrypted, so guessing would be a safety bug.
@@ -433,7 +434,7 @@ prepare_host() {
             -e S26_IN_CONTAINER=1 \
             -e ANDROID_TRACK -e WAYDROID_TYPE -e WAYDROID_INIT_AT_BUILD \
             -e EDITION \
-            -e FLEEX_ONLY -e LAB_MODE -e OUTPUT \
+            -e FLEEX_ONLY -e LAB_MODE -e OUTPUT -e LAB_RENDER \
             "${bundle_env[@]}" \
             -e ASSET_BUNDLE_URL -e ASSET_BUNDLE_SHA256 \
             -e S26_ASSET_BUNDLE_URL -e S26_ASSET_BUNDLE_SHA256 \
@@ -1056,6 +1057,7 @@ echo "lab:lab" | chpasswd
 echo "lab ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/lab
 chmod 440 /etc/sudoers.d/lab
 touch /etc/s26-lab-mode
+printf '%s' "__S26_LAB_RENDER__" > /etc/s26-lab-render
 systemctl enable ssh.service || systemctl enable sshd.service || true
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n' > /etc/ssh/sshd_config.d/10-s26-lab.conf
@@ -1086,7 +1088,7 @@ fi
 EOF
         # Bake this build's edition into the lab hook (the hook runs
         # in the chroot; do not rely on include/hook ordering there).
-        sed -i "s/__S26_EDITION__/${EDITION}/" config/hooks/live/060-s26-lab.hook.chroot
+        sed -i "s/__S26_EDITION__/${EDITION}/; s/__S26_LAB_RENDER__/${LAB_RENDER}/" config/hooks/live/060-s26-lab.hook.chroot
         chmod +x config/hooks/live/060-s26-lab.hook.chroot
     fi
 
