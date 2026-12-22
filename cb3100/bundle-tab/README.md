@@ -1,7 +1,7 @@
 # Tab asset bundle v2 (cb3100)
 tab-bundle-v2.zip split into 24MB parts for Contents-API transport.
 Reassemble: cat part-* > tab-bundle-v2.zip (list parts explicitly, exclude parts.sha256)
-Verify: sha256 = 15043672aa7dbaa9dd4a95cdd73e37420159e7cc2f8376ca5f327704de0c0c66
+Verify: sha256 = 5ed6993a850e347e6262f07f575754c5a69d2d41a5e79c621624b11ac2c20dc1
 Per-part hashes: parts.sha256
 Contents: Tab S12 Ultra slim set (31 APKs, placement.json), framework jars (incl. saiv + sem-stub.jar Samsung bootclasspath stub + framework-patched.jar with smali-patched Samsung sem methods), permissions (library-filtered + generated privapp), media (fonts/audio/wallpapers, bootanimation.zip 1366x768 from Tab wallpaper), MANIFEST.json.
-Lab dispatch: tab_bundle_sha256 = 15043672aa7dbaa9dd4a95cdd73e37420159e7cc2f8376ca5f327704de0c0c66
+Lab dispatch: tab_bundle_sha256 = 5ed6993a850e347e6262f07f575754c5a69d2d41a5e79c621624b11ac2c20dc1
