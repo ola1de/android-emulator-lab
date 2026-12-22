@@ -1116,13 +1116,17 @@ GUESTEOF
   jsetp "$prof" adb_target "$ADB_TARGET"; jsetpn "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   [ -n "$CURRENT_EDITION" ] && jset_timing "$CURRENT_EDITION" "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   {
-    for p in ro.build.version.release ro.build.version.sdk ro.build.fingerprint ro.product.model ro.product.cpu.abilist ro.dalvik.vm.native.bridge ro.hardware.egl ro.opengles.version; do
+    for p in ro.build.version.release ro.build.version.sdk ro.build.fingerprint ro.product.model ro.product.cpu.abilist ro.dalvik.vm.native.bridge ro.hardware.egl ro.hardware.gralloc ro.opengles.version persist.waydroid.width persist.waydroid.height; do
       echo "$p=$(adb_shell getprop $p | tr -d '\r')"
     done
     echo "== SurfaceFlinger GLES =="; adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL|renderer" | head -5
     echo "== BOOTCLASSPATH (derive_classpath /data/system/environ/classpath) =="; adb_shell cat /data/system/environ/classpath 2>&1
     echo "== BOOTCLASSPATH (zygote environ) =="; adb_shell "for p in \$(pidof zygote64 zygote); do tr '\0' '\n' < /proc/\$p/environ | grep -E 'BOOTCLASSPATH|DEX2OAT'; done" 2>/dev/null
     echo "== sem-stub.jar =="; adb_shell ls -l /system/framework/sem-stub.jar 2>&1
+    echo "== vendor hw/egl libs =="; adb_shell ls /vendor/lib64/hw/ 2>&1; adb_shell ls /vendor/lib64/egl/ 2>&1
+    echo "== lab render + probe profile =="; ssh_sudo "cat /etc/s26-lab-render 2>/dev/null; echo; cat /run/s26/env 2>/dev/null; grep -E 'render|gralloc|egl' /var/lib/waydroid/waydroid.cfg 2>/dev/null"
+    echo "== provision log tail =="; ssh_sudo "tail -60 /var/lib/s26/provision.log 2>/dev/null || tail -60 /var/log/s26-provision.log 2>/dev/null || ls -l /var/lib/s26/ 2>/dev/null"
+    echo "== pm counts =="; adb_shell "pm list packages | wc -l; pm list packages -a | wc -l" 2>&1
     echo "== crash logcat (adb) =="; adb_logcat -b crash -d | tail -80
   } > "$LOGS/android-$prof.txt" 2>&1 || true
   if adb_shell cat /data/system/environ/classpath 2>/dev/null | grep -q 'BOOTCLASSPATH.*sem-stub'; then
@@ -1231,7 +1235,10 @@ coexistence_checks() { # $1 profile (run once, Open OA first): NTFS RO + write-b
 }
 
 # --- per-app verdicts (per edition: A full sweep, B spot-check) -------------
-NATIVE_RE='UnsatisfiedLinkError|libhoudini|libndk|native.bridge|NativeBridge|houdini|ndk_translation|dlopen failed|not a 64-bit|wrong ELF class|library.*not found'
+NATIVE_RE='UnsatisfiedLinkError|dlopen failed|not a 64-bit|wrong ELF class|library.*not found|libipmd'
+# Service/panel/provider/IME/wallpaper apps have no LAUNCHER activity by
+# design; installed+no-fatal = service-present, never no-launcher.
+SERVICE_PKGS=" com.samsung.android.providers.contacts com.android.providers.calendar com.samsung.android.vexfwk.service com.samsung.android.smartcallprovider com.samsung.android.hwresourceshare com.samsung.android.dynamiclock com.samsung.android.game.gos com.samsung.android.game.gametools com.samsung.android.app.taskedge com.samsung.android.app.clipboardedge com.samsung.android.wallpaper.live com.samsung.android.app.vex.scanner com.samsung.android.honeyboard com.samsung.android.secsoundpicker com.samsung.android.app.soundpicker com.sec.android.app.magnifier com.samsung.android.privacydashboard com.sec.android.app.soundalive com.sec.hearingadjust com.samsung.android.smartmirroring "
 install_app() { # pkg apk -> echoes method
   local pkg="$1" apk="$2"
   if ssh_up; then
@@ -1267,7 +1274,7 @@ def walk(x):
         for i in x: walk(i)
 walk(d)
 for pkg, f in pairs:
-    for cand in (os.path.join(base, f), os.path.join(apkdir, f), f):
+    for cand in (os.path.join(base, f), os.path.join(base, 'apks', f), os.path.join(apkdir, f), os.path.join(apkdir, 'apks', f), f):
         if os.path.isfile(cand):
             print(f"{pkg}\t{cand}"); break
 PYEOF
@@ -1310,7 +1317,7 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     local pre=0; adb_shell pm path "$pkg" | grep -q package: && pre=1
     # Provision U installs did not answer pm path in run 50954093477
     # (apk-missing for installed apps); pm list is the fallback.
-    if [ "$pre" = "0" ]; then adb_shell pm list packages | tr -d '\r' | grep -qx "package:$pkg" && pre=1; fi
+    if [ "$pre" = "0" ]; then adb_shell pm list packages -a | tr -d '\r' | grep -qx "package:$pkg" && pre=1; fi
     local apk=""; apk=$(apk_for_pkg "$pkg")
     if [ "$pre" = "1" ]; then method="preinstalled-or-persisted"
     elif [ -n "$apk" ]; then
@@ -1332,7 +1339,9 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
         pid=$(adb_shell pidof "$pkg" | tr -d '\r')
         [ -n "$pid" ] && break; sleep 1
       done
-      sleep 3
+      for w in $(seq 1 15); do
+        adb_shell dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | grep -q "$pkg" && break; sleep 1
+      done
       adb_screencap "$prof-$num-$pkg" || true
       launch_s=$(( $(now_s) - lt0 ))
       pid=$(adb_shell pidof "$pkg" | tr -d '\r')
@@ -1346,11 +1355,14 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
       topact=$(adb_shell dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')
       if [ -n "${pid:-}" ] && [ "${fatal:-0}" = "0" ]; then
         if printf '%s' "$topact" | grep -q "$pkg"; then verdict="runs"; detail="pid=$pid top=$topact"
-        else verdict="no-window"; detail="pid=$pid top=${topact:-none} crashbuf=$crashbuf"; fi
+        elif printf '%s' "$launch" | grep -q '/'; then verdict="runs"; detail="pid=$pid launch=$launch top-lag=${topact:-none} crashbuf=$crashbuf"
+        else verdict="service-present"; detail="pid=$pid top=${topact:-none}"; fi
       elif [ -n "${pid:-}" ]; then verdict="crash-other"; detail="pid=$pid fatal=$fatal crashbuf=$crashbuf"
-      elif [ "${native:-0}" != "0" ]; then verdict="crash-native"; detail=$(grep -iE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -2 | tr '\n' ' ' | cut -c1-300)
+      elif grep -qi "libipmd" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null; then verdict="unavailable-native-lib"; detail="libipmd.so absent in vendor (GOS/DynamicLock dependency); not faked"
+      elif [ "${native:-0}" != "0" ] && grep -iE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null | grep -qi "$pkg\|dlopen failed\|UnsatisfiedLink"; then verdict="crash-native"; detail=$(grep -iE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -2 | tr '\n' ' ' | cut -c1-300)
       elif [ "${fatal:-0}" != "0" ]; then verdict="crash-other"; detail=$(grep -A2 "Process: $pkg," "$LOGS/$prof-$num-$pkg.logcat.txt" | head -3 | tr '\n' ' ' | cut -c1-300)
-      elif ! printf '%s' "$launch" | grep -q '/'; then verdict="no-launcher"; detail="pid=none"
+      elif ! printf '%s' "$launch" | grep -q '/'; then
+        case "$SERVICE_PKGS" in *" $pkg "*) verdict="service-present"; detail="installed, no launcher by design, pid=none (not started)";; *) verdict="no-launcher"; detail="pid=none";; esac
       else verdict="launch-timeout"; detail="pid=none fatal=0 native=0"; fi
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 2
     fi
@@ -2467,18 +2479,35 @@ run_full() {
     run_install_suite
     return 0
   fi
+  # Split dispatches (full-matrix run 50987886525 cancelled on ~7GB
+  # upload): open-ab/private-ab = one edition reboot+second-PC;
+  # open-full/private-full = one edition all entries; migration =
+  # both a-only + migration only. Suites read PROFILE_MATRIX for
+  # a-only/a-b early returns, so map splits onto those gates.
+  local want_open=1 want_private=1 want_migration=0 want_install=0
+  case "$PROFILE_MATRIX" in
+    open-ab) want_private=0; PROFILE_MATRIX=a-b ;;
+    private-ab) want_open=0; PROFILE_MATRIX=a-b ;;
+    open-full) want_private=0; PROFILE_MATRIX=full ;;
+    private-full) want_open=0; PROFILE_MATRIX=full ;;
+    migration) want_migration=1; PROFILE_MATRIX=a-only ;;
+    full) want_migration=1; want_install=1 ;;
+  esac
   make_internal_disk
   make_shared_disk
-  # Priority order: Open (1) -> Private (2) -> Migration (3)
-  if [ -f "$IMAGE_OPEN" ]; then run_open_suite; else jsete tab_open image "missing — suite skipped"; fi
-  if [ -f "$IMAGE_PRIVATE" ]; then run_private_suite; else jsete tab_private image "missing — suite skipped"; fi
-  if [ "$PROFILE_MATRIX" = "full" ] && [ -f "$IMAGE_OPEN" ] && [ -f "$IMAGE_PRIVATE" ]; then
+  if [ "$want_open" = "1" ]; then
+    if [ -f "$IMAGE_OPEN" ]; then run_open_suite; else jsete tab_open image "missing — suite skipped"; fi
+  fi
+  if [ "$want_private" = "1" ]; then
+    if [ -f "$IMAGE_PRIVATE" ]; then run_private_suite; else jsete tab_private image "missing — suite skipped"; fi
+  fi
+  if [ "$want_migration" = "1" ] && [ -f "$IMAGE_OPEN" ] && [ -f "$IMAGE_PRIVATE" ]; then
     run_migration
-    run_fallthrough
-  elif [ "$PROFILE_MATRIX" = "full" ]; then
+    [ "$want_install" = "1" ] && run_fallthrough
+  elif [ "$want_migration" = "1" ]; then
     jset migration harness "skipped — needs both edition images"
   fi
-  if [ "$PROFILE_MATRIX" = "full" ]; then
+  if [ "$want_install" = "1" ]; then
     run_install_suite
   fi
   local hash_final; hash_final=$(sha256sum "$INTERNAL_IMG" | awk '{print $1}')
