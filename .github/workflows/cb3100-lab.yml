@@ -65,7 +65,7 @@ on:
       profile_matrix:
         description: "a-only = per-edition Fleex boot + apps + offline; a-b = + reboot/wrong-pass + second-PC sim; full = + no-persistence, safe-graphics, fallback desktop, migration, fallthrough, PC-install (IR/ID/IP); install = PC-install profiles only (tab-install replace/dual-boot/Private + refusals)"
         type: choice
-        options: [a-only, a-b, full, install]
+        options: [a-only, a-b, full, install, open-ab, private-ab, open-full, private-full, migration]
         default: full
       boot_via:
         description: "Boot device for the stick image (usb mirrors real stick boot)"
@@ -91,6 +91,14 @@ on:
         default: "default"
       apk_bundle_url:
         description: "Optional URL to a zip of <package>.apk files (else cb3100/apks/ in repo is used)"
+        type: string
+        default: ""
+      lab_render_open:
+        description: "Lab-only GPU variant baked into Tab-Open lab ISO (/etc/s26-lab-render): software|cros|gbm-swift|default-mesa|minigbm|accelerated, empty=probe default"
+        type: string
+        default: ""
+      lab_render_private:
+        description: "Lab-only GPU variant baked into Tab-Private lab ISO (same values as lab_render_open)"
         type: string
         default: ""
       luks_lab_passphrase:
@@ -165,6 +173,8 @@ jobs:
           WAYDROID_OTA_VENDOR: ${{ inputs.wayrdoid_ota_vendor }}
           SYSTEM_TYPE: ${{ inputs.system_type }}
           LUKS_LAB_PASSPHRASE: ${{ inputs.luks_lab_passphrase }}
+          LAB_RENDER_OPEN: ${{ inputs.lab_render_open }}
+          LAB_RENDER_PRIVATE: ${{ inputs.lab_render_private }}
         run: |
           set -uo pipefail
           if [ ! -f cb3100/base/build-image.sh ]; then
@@ -178,7 +188,8 @@ jobs:
           case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
           # Base EDITION contract: private|open (Tab matrix names map onto it;
           # TAB_EDITION carries the Tab name for bases that accept it).
-          case "$EDITION" in tab_private) BASE_EDITION=private; WANT="Tab-Private-lab.iso" ;; tab_open) BASE_EDITION=open; WANT="Tab-Open-lab.iso" ;; *) echo "unknown edition $EDITION"; exit 1 ;; esac
+          case "$EDITION" in tab_private) BASE_EDITION=private; WANT="Tab-Private-lab.iso"; LAB_RENDER="$LAB_RENDER_PRIVATE" ;; tab_open) BASE_EDITION=open; WANT="Tab-Open-lab.iso"; LAB_RENDER="$LAB_RENDER_OPEN" ;; *) echo "unknown edition $EDITION"; exit 1 ;; esac
+          export LAB_RENDER; echo "LAB_RENDER=$LAB_RENDER"
           echo "EDITION=$EDITION BASE_EDITION=$BASE_EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1 OUTPUT=lab WANT=$WANT"
           cd cb3100/base
           LAB_MODE=1 OUTPUT=lab EDITION="$BASE_EDITION" TAB_EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
@@ -430,6 +441,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cb3100-results-${{ inputs.mode }}-${{ github.run_id }}
-          path: cb3100-out/
+          path: |
+            cb3100-out/verdicts.json
+            cb3100-out/logs/
+            cb3100-out/shots/
+            !cb3100-out/**/*.img
+            !cb3100-out/**/*.iso
           if-no-files-found: warn
           retention-days: 30
