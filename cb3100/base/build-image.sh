@@ -805,6 +805,9 @@ EOF
     if [ -n "${BUNDLE_DIR:-}" ]; then
         log "copying Tab bundle from $BUNDLE_DIR (read-only)"
         cp -a "${BUNDLE_DIR}/." config/includes.chroot/usr/share/s26/bundle/
+        # Iter12: bundle apks must be readable by s26 at provision
+        # time (Permission denied U installs, 51077208488/51110221352).
+        chmod -R a+rX config/includes.chroot/usr/share/s26/bundle
         [ -f config/includes.chroot/usr/share/s26/bundle/placement.json ] || die "bundle copy failed: placement.json missing in includes.chroot"
         log "staging Waydroid overlay from bundle placement.json"
         # Samsung bootclasspath stub: s26-stage-overlay reads
@@ -821,7 +824,11 @@ EOF
             --bundle "$BUNDLE_DIR" \
             --overlay config/includes.chroot/var/lib/waydroid/overlay \
             --system-img "${imgdir}/system.img" \
+            --vendor-img "${imgdir}/vendor.img" \
             || die "overlay staging failed"
+        grep -q '^ro.hardware.gralloc=default' config/includes.chroot/var/lib/waydroid/overlay/vendor/build.prop \
+            && log "vendor props OK: gralloc=default egl=mesa (software/accelerated default)" \
+            || die "overlay/vendor/build.prop lacks gralloc=default (render props would not take effect)"
         # Bootclasspath assertions: sem-stub.jar staged and a staged
         # init.environ.rc carries it on BOOTCLASSPATH.
         local ov="config/includes.chroot/var/lib/waydroid/overlay"
