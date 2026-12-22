@@ -111,7 +111,7 @@ PYEOF
             echo "cp to /tmp failed: $(cat /tmp/s26-cp.out 2>/dev/null)"
         fi
         installed=0
-        for form in "sudo -n -u s26 waydroid app install" "sudo -n waydroid app install"; do
+        for form in "waydroid app install" "sudo -n -u s26 waydroid app install" "sudo -n waydroid app install"; do
             timeout 300 $form "$path" 9>&- >/tmp/s26-install.out 2>&1; RC=$?
             echo "attempt [$form] rc=$RC out=[$(cat /tmp/s26-install.out)]"
             if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
@@ -119,10 +119,14 @@ PYEOF
             fi
         done
         if [ "$installed" = "0" ]; then
-            # Direct pm: host /var/lib/waydroid/data = container /data.
-            sudo -n mkdir -p /var/lib/waydroid/data/local/tmp 2>/dev/null || true
-            if sudo -n cp "$path" /var/lib/waydroid/data/local/tmp/s26-install.apk 2>/tmp/s26-cp.out; then
-                sudo -n chmod 644 /var/lib/waydroid/data/local/tmp/s26-install.apk 2>/dev/null || true
+            # Direct pm: container /data = s26 user waydroid data
+            # (~/.local/share/waydroid/data), NOT /var/lib/waydroid/data
+            # (Unable to open file, run 51165197123).
+            WDATA=/home/s26/.local/share/waydroid/data
+            sudo -n mkdir -p "$WDATA/local/tmp" 2>/dev/null || mkdir -p "$WDATA/local/tmp" 2>/dev/null || true
+            if sudo -n cp "$path" "$WDATA/local/tmp/s26-install.apk" 2>/tmp/s26-cp.out || cp "$path" "$WDATA/local/tmp/s26-install.apk" 2>/tmp/s26-cp.out; then
+                sudo -n chmod 644 "$WDATA/local/tmp/s26-install.apk" 2>/dev/null || chmod 644 "$WDATA/local/tmp/s26-install.apk" 2>/dev/null || true
+                ws ls -l /data/local/tmp/s26-install.apk 2>&1 | head -2
                 OUT=$(timeout 300 sudo -n waydroid shell -- pm install -r -g --user 0 /data/local/tmp/s26-install.apk 2>&1); RC=$?
                 echo "attempt [pm install direct] rc=$RC out=[$OUT]"
                 if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
