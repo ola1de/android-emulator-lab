@@ -92,10 +92,13 @@ PYEOF
             continue
         fi
         echo "-- install $pkg ($apk)"
-        if timeout 300 waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
-            echo "INSTALL OK $pkg (waydroid)"
-        elif timeout 300 sudo -n waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
+        # Root first: run 50874132749 all 9 U installs landed via the
+        # root fallback after the user-form attempt failed, wasting
+        # time in a 25-minute provision pass.
+        if timeout 300 sudo -n waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (waydroid root)"
+        elif timeout 300 waydroid app install "$path" 9>&- >/tmp/s26-install.out 2>&1; then
+            echo "INSTALL OK $pkg (waydroid)"
         elif adb install -r -g "$path" 9>&- >/tmp/s26-install.out 2>&1; then
             echo "INSTALL OK $pkg (adb fallback)"
         else
@@ -130,6 +133,23 @@ HOME_OK=0
 # evidence at all for why HOME stayed on the setup wizard (the old
 # code discarded stderr and never recorded the role-add result).
 holders() { ws cmd role get-role-holders android.app.role.HOME 2>&1 | tr -d '\r'; }
+# Wait for core services before judging HOME: boot_completed=1 does
+# not mean role/package services are registered (run 50874132749:
+# 'cmd: Can't find service: role' after installs, and the old code
+# then misreported the launcher as not installed). Poll up to 600s.
+SVC_WAIT=0
+while [ "$SVC_WAIT" -lt 600 ]; do
+    H_NOW=$(holders)
+    case "$H_NOW" in
+        *"Can't find service"*)
+            if [ $((SVC_WAIT % 60)) -eq 0 ]; then
+                echo "waiting for role service (${SVC_WAIT}s): [$H_NOW]"
+            fi
+            sleep 10; SVC_WAIT=$((SVC_WAIT + 10)) ;;
+        *) break ;;
+    esac
+done
+echo "role service wait done after ${SVC_WAIT}s; holders=[$H_NOW]"
 echo "HOME holders before: $(holders)"
 if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
     OUT=$(ws cmd role add-role-holder android.app.role.HOME "$HOME_PKG" 2>&1); RC=$?
@@ -179,7 +199,8 @@ if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
     [ "$(holders | head -1)" = "$HOME_PKG" ] && HOME_OK=1
     echo "HOME_OK=$HOME_OK"
 else
-    echo "home package $HOME_PKG not installed; HOME left as-is"
+    PKG_OUT=$(ws cmd package list packages 2>&1 | head -3 | tr -d '\r')
+    echo "home package $HOME_PKG not confirmed installed; package service probe=[$PKG_OUT]; HOME left as-is"
 fi
 
 # --- Tablet density + DeX-style windows (best-effort) ----------------------
