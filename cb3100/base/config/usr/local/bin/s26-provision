@@ -194,6 +194,19 @@ if ws pm list packages 2>/dev/null | grep -qx "package:$HOME_PKG"; then
     ws input keyevent 3 >/dev/null 2>&1 || true
     sleep 5
     echo "top activity after HOME keyevent: $(ws dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')"
+    # Explicitly launch the launcher: run 50932160086 HOME role was
+    # correct but top activity stayed setupwizard WelcomeActivity
+    # and launcher pid was empty after the HOME keyevent.
+    HOME_COMP=$(ws cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME "$HOME_PKG" 2>&1 | tail -1 | tr -d '\r')
+    echo "launcher HOME component: [$HOME_COMP]"
+    case "$HOME_COMP" in
+        */*)
+            OUT=$(ws am start -n "$HOME_COMP" 2>&1); RC=$?
+            echo "am start launcher rc=$RC out=[$OUT]"
+            ;;
+    esac
+    sleep 8
+    echo "top activity after launcher start: $(ws dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')"
     echo "launcher pid: $(ws pidof "$HOME_PKG" 2>/dev/null | tr -d '\r')"
     echo "HOME holders final: $(holders)"
     [ "$(holders | head -1)" = "$HOME_PKG" ] && HOME_OK=1
