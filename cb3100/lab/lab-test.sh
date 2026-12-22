@@ -1126,6 +1126,7 @@ GUESTEOF
     echo "== vendor hw/egl libs =="; adb_shell ls /vendor/lib64/hw/ 2>&1; adb_shell ls /vendor/lib64/egl/ 2>&1
     echo "== lab render + probe profile =="; ssh_sudo "cat /etc/s26-lab-render 2>/dev/null; echo; cat /run/s26/env 2>/dev/null; grep -E 'render|gralloc|egl' /var/lib/waydroid/waydroid.cfg 2>/dev/null"
     echo "== provision log tail =="; ssh_sudo "tail -60 /var/lib/s26/provision.log 2>/dev/null || tail -60 /var/log/s26-provision.log 2>/dev/null || ls -l /var/lib/s26/ 2>/dev/null"
+    echo "== s26-session log tail =="; ssh_sudo "tail -40 /run/user/1000/s26-session.log 2>/dev/null || tail -40 /tmp/s26-session.log 2>/dev/null"
     echo "== pm counts =="; adb_shell "pm list packages | wc -l; pm list packages -a | wc -l" 2>&1
     echo "== crash logcat (adb) =="; adb_logcat -b crash -d | tail -80
   } > "$LOGS/android-$prof.txt" 2>&1 || true
@@ -1243,7 +1244,7 @@ install_app() { # pkg apk -> echoes method
   local pkg="$1" apk="$2"
   if ssh_up; then
     if sshpass -p "$SSH_PASS_USED" scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -P "$SSH_PORT" "$apk" "$SSH_USER_USED@127.0.0.1:/tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
-      if timeout 180 sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" "waydroid app install /tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
+      if timeout 180 sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" "sudo -n waydroid app install /tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
         adb_shell pm path "$pkg" | grep -q package: && { echo "waydroid-app-install"; return 0; }
       fi
       log "  waydroid app install did not land $pkg; adb fallback"
