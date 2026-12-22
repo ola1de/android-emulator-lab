@@ -293,11 +293,11 @@ def main():
                 # as the Object.<init>()V super-call, so the ctor
                 # patch never landed (no member line, launcher FATAL
                 # runs 51077208488/51110221352).
-                defined = set()
+                defined = {}
                 for ln in text.splitlines():
                     s = ln.strip()
                     if s.startswith(".method ") or s.startswith(".field "):
-                        defined.add(s.split()[-1])
+                        defined[s.split()[-1]] = s
                 add, skipped = [], []
                 for fld in patch["fields"]:
                     name = fld.split()[-1]
@@ -310,9 +310,33 @@ def main():
                         skipped.append(sig)
                     else:
                         add.append(meth)
+                # Already-defined but non-public spec members: promote
+                # to public. DeviceStateManager.<init>()V EXISTS in
+                # AOSP (non-public; hiddenapi-blocked for apps ->
+                # NoSuchMethodError in launcher, 51110221352), so
+                # adding a duplicate would fail smali; widening the
+                # existing definition is the actual patch.
+                promoted = []
+                for sig in list(skipped):
+                    defn = defined.get(sig, "")
+                    if defn.startswith(".method ") and " public " not in f" {defn} ":
+                        parts = defn.split()
+                        parts = [x for x in parts if x not in ("private", "protected")]
+                        parts.insert(1, "public")
+                        newdef = " ".join(parts)
+                        text = text.replace(defn, newdef, 1)
+                        promoted.append(f"{defn} -> {newdef}")
+                        skipped.remove(sig)
+                if promoted:
+                    f.write_text(text)
+                    changed = True
+                    print(f"{info.filename}: {cls} promoted {promoted}")
                 if cls == "Landroid/hardware/devicestate/DeviceStateManager;":
-                    print(f"{info.filename}: {cls} add={[m.splitlines()[0] for m in add]} skipped={skipped}")
-                    if "<init>()V" in skipped or not any("<init>()V" in m.splitlines()[0] for m in add):
+                    print(f"{info.filename}: {cls} add={[m.splitlines()[0] for m in add]} skipped={skipped} promoted={promoted}")
+                    ok = any("<init>()V" in m.splitlines()[0] for m in add) or \
+                        any("<init>()V" in x and "public" in x for x in promoted) or \
+                        "public" in defined.get("<init>()V", "")
+                    if not ok:
                         raise SystemExit("DeviceStateManager <init>()V patch did not land")
                 if add:
                     f.write_text(text.rstrip() + "\n\n" + "\n\n".join(add) + "\n")
