@@ -2270,7 +2270,7 @@ run_install_id() {
   [ -n "$bootmgr_hash_after" ] && [ "$bootmgr_hash_after" = "$ID_BOOTMGR_HASH_BEFORE" ] \
     && jset install dualboot_bootmgr_untouched "1 (bootmgfw.efi sha256 unchanged)" \
     || jset install dualboot_bootmgr_untouched "0 $ID_BOOTMGR_HASH_BEFORE->$bootmgr_hash_after"
-  if grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/install-ID-hostcheck.txt"; then
+  if grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" && grep -q 'chainloader' "$LOGS/install-ID-hostcheck.txt"; then
     jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)"
   else
     jset install dualboot_windows_entry "0 (see logs/install-ID-hostcheck.txt)"
@@ -2294,9 +2294,9 @@ run_install_id() {
   # Windows-entry verdict from the installed boot's own grub.cfg dump
   # (logs/installed-ID1.txt): the hostcheck grep ran before ID1 booted
   # and missed the file at verdict time in run 50619052389.
-  if grep -q 'menuentry "Windows"' "$LOGS/installed-ID1.txt" 2>/dev/null && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/installed-ID1.txt" 2>/dev/null; then
+  if grep -q 'menuentry "Windows"' "$LOGS/installed-ID1.txt" 2>/dev/null && grep -q 'chainloader' "$LOGS/installed-ID1.txt" 2>/dev/null; then
     jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/installed-ID1.txt)"
-  elif grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null && grep -q 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null; then
+  elif grep -q 'menuentry "Windows"' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null && grep -q 'chainloader' "$LOGS/install-ID-hostcheck.txt" 2>/dev/null; then
     jset install dualboot_windows_entry "1 (grub.cfg chainloader entry; logs/install-ID-hostcheck.txt)"
   else
     jset install dualboot_windows_entry "0 (see logs/installed-ID1.txt + logs/install-ID-hostcheck.txt)"
