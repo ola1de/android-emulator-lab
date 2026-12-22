@@ -567,12 +567,94 @@ def stage_bootclasspath(overlay: Path, system_img, explicit: bool, check: bool, 
     return staged, errors, diag
 
 
+RENDER_GRALLOC = {"software": "default", "accelerated": "default",
+                  "default-mesa": "default", "minigbm": "minigbm",
+                  "cros": "minigbm_gbm_mesa", "gbm-swift": "minigbm_gbm_mesa"}
+RUNTIME_VENDOR_IMGS = ["/var/lib/waydroid/images/vendor.img",
+                       "/etc/waydroid-extra/images/vendor.img"]
+
+
+def render_mode():
+    # Lab override first (baked only in LAB_MODE images), then the
+    # per-PC probe env, else software/default (accelerated default
+    # equals software props until a faster variant proves ui=1).
+    import os
+    if Path("/etc/s26-lab-mode").exists():
+        v = Path("/etc/s26-lab-render").read_text().strip() if Path("/etc/s26-lab-render").exists() else ""
+        if v in RENDER_GRALLOC:
+            return v
+    v = os.environ.get("S26_RENDER_MODE", "")
+    if v in RENDER_GRALLOC:
+        return v
+    try:
+        for ln in Path("/run/s26/env").read_text().splitlines():
+            if ln.startswith("S26_RENDER_MODE="):
+                v = ln.split("=", 1)[1].strip().strip("'\"")
+                if v in RENDER_GRALLOC:
+                    return v
+    except Exception:
+        pass
+    return "software"
+
+
+def stage_vendor_props(overlay, vendor_img, explicit, check):
+    """Patch ro.hardware.gralloc/egl in a full copy of vendor
+    build.prop staged at overlay/vendor/build.prop. ro.* in
+    waydroid.cfg never took effect (runtime stayed minigbm/mesa,
+    runs 51049206325/51110221352); vendor build.prop is where the
+    value actually comes from. egl=mesa always (only EGL lib)."""
+    staged, errors, diag = [], [], []
+    mode = render_mode()
+    gralloc = RENDER_GRALLOC[mode]
+    img = Path(vendor_img) if vendor_img else next(
+        (Path(c) for c in RUNTIME_VENDOR_IMGS if Path(c).is_file()), None)
+    if img is None or not img.is_file():
+        msg = f"vendor props: no vendor.img (mode={mode} gralloc={gralloc} NOT applied)"
+        (errors if explicit else diag).append(msg)
+        return staged, errors, diag
+    reader = ImageReader(img, diag, tmp_base=overlay.parent)
+    try:
+        raw = None
+        for cand in ("/build.prop", "/vendor/build.prop"):
+            raw = reader.cat(cand)
+            if raw:
+                diag.append(f"vendor props: read {cand} from {img}")
+                break
+        if not raw:
+            msg = "vendor props: build.prop unreadable in vendor.img"
+            (errors if explicit else diag).append(msg)
+            return staged, errors, diag
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        out, seen = [], set()
+        for ln in text.splitlines():
+            if ln.startswith("ro.hardware.gralloc="):
+                out.append(f"ro.hardware.gralloc={gralloc}"); seen.add("gralloc")
+            elif ln.startswith("ro.hardware.egl="):
+                out.append("ro.hardware.egl=mesa"); seen.add("egl")
+            else:
+                out.append(ln)
+        if "gralloc" not in seen:
+            out.append(f"ro.hardware.gralloc={gralloc}")
+        if "egl" not in seen:
+            out.append("ro.hardware.egl=mesa")
+        diag.append(f"vendor props: mode={mode} ro.hardware.gralloc={gralloc} ro.hardware.egl=mesa -> overlay/vendor/build.prop")
+        if not check:
+            atomic_write_bytes(overlay / "vendor" / "build.prop",
+                               ("\n".join(out) + "\n").encode())
+        staged.append(f"vendor/build.prop gralloc={gralloc} egl=mesa (mode={mode})")
+        return staged, errors, diag
+    finally:
+        reader.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", default="/usr/share/s26/bundle")
     ap.add_argument("--overlay", default="/var/lib/waydroid/overlay")
     ap.add_argument("--system-img", default="",
                     help="Waydroid system.img to read init.environ.rc from")
+    ap.add_argument("--vendor-img", default="",
+                    help="Waydroid vendor.img to patch build.prop from")
     ap.add_argument("--check", action="store_true", help="validate only, copy nothing")
     args = ap.parse_args()
     bundle = Path(args.bundle)
@@ -655,6 +737,12 @@ def main():
         check=args.check, sem_stub_path=sem_stub)
     staged.extend(bc_staged)
     missing.extend(bc_errors)
+    vp_staged, vp_errors, vp_diag = stage_vendor_props(
+        overlay, args.vendor_img, explicit=bool(args.vendor_img),
+        check=args.check)
+    staged.extend(vp_staged)
+    missing.extend(vp_errors)
+    bc_diag.extend(vp_diag)
 
     for s in staged:
         print(f"STAGE {s}")
