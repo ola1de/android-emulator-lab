@@ -109,6 +109,21 @@ else
 fi
 
 # --- 3. Props: Tab identity + per-PC display/render + lab adb --------------
+# Align the Waydroid display size to the live cage mode before the
+# container starts: run 50874132749 props said 1280x800 while cage
+# presented 1366x768, and the hwcomposer presentDisplay path
+# crash-looped once show-full-ui connected. wlr-randr mode tokens
+# look like 1366x768@60.000 -- strip the refresh rate.
+if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wlr-randr >/dev/null 2>&1; then
+    MODE=$(wlr-randr 2>/dev/null | awk '/current/ {print $1; exit}')
+    MODE=${MODE%%@*}
+    case "$MODE" in
+        *x*)
+            S26_WIDTH=${MODE%x*}; S26_HEIGHT=${MODE#*x}
+            log "display size from compositor mode: ${S26_WIDTH}x${S26_HEIGHT}"
+            ;;
+    esac
+fi
 PROPS_FILE=/usr/share/s26/tab.props
 if [ -f /var/lib/waydroid/waydroid.cfg ]; then
     log "applying props (identity + panel ${S26_WIDTH}x${S26_HEIGHT} + render=$S26_RENDER_MODE)"
@@ -191,6 +206,7 @@ if true; then
         # Refine display size from the live compositor mode when available.
         if command -v wlr-randr >/dev/null 2>&1; then
             MODE=$(wlr-randr 2>/dev/null | awk '/current/ {print $1; exit}')
+            MODE=${MODE%%@*}
             if [ -n "${MODE:-}" ]; then
                 W=${MODE%x*}; H=${MODE#*x}
                 log "panel mode ${W}x${H} (compositor)"
