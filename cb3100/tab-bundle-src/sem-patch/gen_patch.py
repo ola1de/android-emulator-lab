@@ -262,6 +262,9 @@ EXTRA_FIELDS = {
     # immediately after ALL is created.
     "Landroid/os/UserHandle;": [
         ".field public static final SEM_ALL:Landroid/os/UserHandle;",
+        # MyFiles FATAL run 50954093477: SEM_OWNER alias of AOSP
+        # OWNER (user 0), assigned in <clinit> by patch_framework.
+        ".field public static final SEM_OWNER:Landroid/os/UserHandle;",
     ],
 }
 
