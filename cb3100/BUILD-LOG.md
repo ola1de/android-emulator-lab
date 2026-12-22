@@ -141,3 +141,4 @@
 - Bundle 51155321751 FAILED by design gate: DeviceStateManager.<init>()V already DEFINED non-public in AOSP (hiddenapi-blocked -> launcher NoSuchMethodError); fix = promote existing definition to public (all non-public spec members), not duplicate-add.
 - Bundle 51156812988 VERIFY FAIL: ctor is ".method public constructor blacklist <init>()V" (hiddenapi blacklist = real block). Fix: blacklist->whitelist for skipped spec members; verify grep allows whitelist.
 - Bundle 51158756817 FAILED curl(18) downloading WayDroid system zip (transient); redispatch unchanged.
+- Bundle 51160419972 SUCCESS iter12: sha256 da9911566907a26c0c69f0ac6ea9c6712524ec90c9635e57f59de0a514a3b3eb; DeviceStateManager blacklist->whitelist promoted + VERIFY OK in log. Lab a-only OA+PA software rebuild.
