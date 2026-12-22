@@ -105,10 +105,26 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         fi
         # Connect the UI client after provisioning (or immediately
         # when first boot already completed on a previous boot).
+        # Lab images only: hold show-full-ui until the harness
+        # touches /run/s26/lab-ui-go. Run 50932160086 proved
+        # provision/HOME/services are healthy headless, and the UI
+        # client connection itself triggers the vendor hwcomposer
+        # presentDisplay SIGABRT loop in the software-render tier,
+        # killing surfaceflinger+zygote. The harness proves
+        # Android/apps first, then releases the UI and records the
+        # connect result as separate evidence. Non-lab images show
+        # the UI right after provisioning as before.
         if [ -z "$UI_PID" ] && { [ -f /var/lib/s26/firstboot-done ] || [ "$PROVISION_ATTEMPTS" -ge 2 ]; }; then
-            waydroid show-full-ui &
-            UI_PID=$!
-            echo "show-full-ui started pid=$UI_PID $(date -Is)"
+            if [ -f /etc/s26-lab-mode ] && [ ! -f /run/s26/lab-ui-go ]; then
+                if [ -z "${LAB_UI_WAIT_LOGGED:-}" ]; then
+                    LAB_UI_WAIT_LOGGED=1
+                    echo "lab mode: show-full-ui held until /run/s26/lab-ui-go $(date -Is)"
+                fi
+            else
+                waydroid show-full-ui &
+                UI_PID=$!
+                echo "show-full-ui started pid=$UI_PID $(date -Is)"
+            fi
         fi
         # Lab images only: adbd TCP for the test harness. Firstboot props
         # race the container auto-start, so enable explicitly once up.
