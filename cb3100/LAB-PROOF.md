@@ -66,3 +66,31 @@ only from runs named here. Nothing below is claimed beyond its run.
   service-present 17, install-fail 7, crash-other 1, no-launcher 1.
 - Split matrices, install proofs, user ISO: NOT run/prepared.
   Core proofs do not pass yet; do not deliver ISO.
+
+## Iteration 12 result (bundle 51160419972 da991156; lab 51165197123)
+- DeviceStateManager: AOSP ctor exists as public+blacklist
+  (hiddenapi); patch_framework now promotes blacklist->whitelist,
+  bundle log VERIFY OK (baksmali definition present). Launcher
+  DeviceStateManager FATAL gone in lab; next FATAL is
+  AppWidgetProviderInfo.semConfigure field (iter13 adds it).
+- OA+PA software: waydroid_ok=1, home_role launcher, ui_connect=0
+  BOTH. Home/ui screencaps 4078B blank white, inspected — Samsung
+  home visually UNPROVEN. hwcomposer get_buffer_metadata_cros
+  crash x16 (PA logcat).
+- Render truth: runtime gralloc=minigbm egl=mesa in every run
+  incl. 51049206325 ui=1 (race, not software cfg). cfg ro.* and
+  overlay/vendor/build.prop=default both ineffective (vendor
+  overlay does not shadow). No swiftshader/cros libs in vendor.
+  Accelerated default = software props (default/mesa) in cfg,
+  but effective runtime remains minigbm/mesa until a vendor-prop
+  route that actually shadows is proven.
+- U installs: named reasons now in provision log — waydroid app
+  install "session is stopped", pm direct "Unable to open file
+  /data/local/tmp" (wrong host data path; iter13 fixes path).
+  Apps OA runs 3/service 2/install-fail 24/crash 1; PA runs
+  4/service 14/install-fail 12/crash 1. Results artifact
+  17598802577; images 17594446319/17594570447.
+- Split matrices + install proofs dispatched reusing these
+  images (open-ab/private-ab/migration/install); user ISO NOT
+  prepared — core UI/home/install proofs do not pass. Do not
+  deliver ISO yet.
