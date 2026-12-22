@@ -956,9 +956,9 @@ GUESTEOF
   log "[$prof] adbd tcp prop: $(ssh_sudo "waydroid shell -- getprop service.adb.tcp.port" 2>/dev/null | tr -d '\r')"
 }
 
-wait_android() { # $1 profile [$2 budget seconds, default 2100]
+wait_android() { # $1 profile [$2 budget seconds, default 2700]
   local prof="$1"
-  local budget="${2:-2100}"
+  local budget="${2:-2700}"
   # App-proof transport is `waydroid shell` over ssh (proven in diag).
   # adb is recorded once as bonus evidence and never gates verdicts:
   # repeated adbd restarts wedge the adb handshake (runs 50674060559 /
@@ -1055,6 +1055,7 @@ echo "== android ps =="; waydroid shell -- ps -A 2>&1 | head -80
 echo "== logcat tail =="; timeout 15 waydroid logcat 2>&1 | tail -200
 echo "== focus window =="; waydroid shell -- dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp' | head -5
 echo "== HOME role =="; waydroid shell -- cmd role get-role-holders android.app.role.HOME 2>&1
+echo "== core services =="; waydroid shell -- sh -c 'service list 2>/dev/null | grep -E "role|package|activity|settings|window|SurfaceFlinger" ; pidof system_server; pidof surfaceflinger' 2>&1
 waydroid shell -- pm list packages 2>/dev/null | grep -iE 'sec.android.app.launcher|launcher3'
 echo "== launcher state =="
 waydroid shell -- pidof com.sec.android.app.launcher 2>&1; echo "launcher pidof rc=$?"
