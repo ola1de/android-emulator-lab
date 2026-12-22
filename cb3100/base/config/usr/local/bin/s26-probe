@@ -256,19 +256,25 @@ def shared_bind():
         return f"shared bind failed: {e}"
 
 
+# Iter12: vendor has NO swiftshader/cros/gbm egl/gralloc libs
+# (only gralloc.default/minigbm/minigbm_gbm_mesa + libEGL_mesa),
+# and ro.* in waydroid.cfg never took effect at runtime (getprop
+# stayed minigbm/mesa in 51049206325 AND 51110221352; ui=1 once
+# was a race, not software cfg). Effective route: s26-stage-overlay
+# patches overlay/vendor/build.prop. egl is always mesa.
 RENDER_PROPS = {
-    "software": ("default", "swiftshader"),
+    "software": ("default", "mesa"),
     # accelerated cfg gbm/mesa PROVEN to crash hwcomposer
     # (get_buffer_metadata_cros, runs 50973396462/51049206325 PA);
     # software cfg default/swiftshader PROVEN ui_connect=1 (OA
     # 51049206325). Default therefore software props until a faster
     # variant (default-mesa/minigbm lab) proves ui_connect=1.
-    "accelerated": ("default", "swiftshader"),
+    "accelerated": ("default", "mesa"),
     # Lab variants (run 50973396462: gbm buffers SIGSEGV in hwcomposer
     # get_buffer_metadata_cros on presentDisplay). cros = minigbm_cros
     # metadata path; gbm-swift/default-mesa isolate gralloc vs egl.
-    "cros": ("cros", "mesa"),
-    "gbm-swift": ("gbm", "swiftshader"),
+    "cros": ("minigbm_gbm_mesa", "mesa"),
+    "gbm-swift": ("minigbm_gbm_mesa", "mesa"),
     "default-mesa": ("default", "mesa"),
     "minigbm": ("minigbm", "mesa"),
 }
@@ -296,6 +302,8 @@ def set_waydroid_cfg(drm_device, software, render_mode=""):
         cfg.add_section("waydroid")
     if drm_device:
         cfg.set("waydroid", "drm_device", drm_device)
+    elif cfg.has_option("waydroid", "drm_device"):
+        cfg.remove_option("waydroid", "drm_device")
     if not cfg.has_section("properties"):
         cfg.add_section("properties")
     gralloc, egl = RENDER_PROPS.get(
