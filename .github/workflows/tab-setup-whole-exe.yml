@@ -1,0 +1,204 @@
+name: Publish Tab installer EXE as one whole file
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: tab-setup-v2026.12.21-1
+      EXE: TabS12Ultra-Setup-21Dec2026.exe
+      EXPECTED_SIZE: "3789774749"
+      EXPECTED_SHA256: fc4e46a3dcc47aaaa306a0f1a9acd48705a8e1eff74e016a4e855f85f6e08255
+    steps:
+      - name: Download EXE parts from release and join
+        run: |
+          set -euo pipefail
+          mkdir -p parts
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$EXE.*" --dir parts
+          ls parts | sort
+          count=$(ls parts | wc -l)
+          echo "parts downloaded: $count"
+          test "$count" -eq 43
+          cat $(ls parts/* | sort) > "$EXE"
+          size=$(stat -c%s "$EXE")
+          echo "joined size: $size (expected $EXPECTED_SIZE)"
+          test "$size" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_SHA256  $EXE" | sha256sum -c -
+          rm -rf parts
+          df -h .
+
+      - name: Upload whole EXE to a large-file host
+        id: upload
+        run: |
+          cat > upload_whole.py <<'PYEOF'
+          import json, os, secrets, subprocess, sys, datetime
+
+          EXE = os.environ["EXE"]
+          SIZE = int(os.environ["EXPECTED_SIZE"])
+          SHA = os.environ["EXPECTED_SHA256"]
+          attempts = []
+          result = {"exe": EXE, "size": SIZE, "sha256": SHA, "success": False}
+
+          # Hosts checked first, in the requested order, with current limits:
+          attempts.append({"host": "SwissTransfer", "outcome": "skipped",
+              "detail": "No public API; current upload flow requires a sender email confirmed by a 6-character emailed code (or an Infomaniak account token). Cannot complete unattended in CI."})
+          attempts.append({"host": "GoFile", "outcome": "skipped",
+              "detail": "Guest accounts are capped at 1 GB storage / 1 GB per file (official API docs); 5 GB files need a verified-email account. EXE is 3.79 GB."})
+          attempts.append({"host": "Pixeldrain", "outcome": "skipped",
+              "detail": "Uploads require an account API key (anonymous PUT returns 401 authentication_required); free per-file cap would fit but no key is available."})
+
+          def run(cmd, timeout=3600):
+              p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+              return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+          def try_filebin():
+              bin_id = "tabs12" + secrets.token_hex(7)
+              url = f"https://filebin.net/{bin_id}/{EXE}"
+              code, out, err = run(["curl", "-sS", "-w", "\n%{http_code}",
+                  "-X", "POST", "-H", "Content-Type: application/octet-stream",
+                  "-H", f"Content-SHA256: {SHA}",
+                  "--data-binary", f"@{EXE}", url])
+              body, _, http = out.rpartition("\n")
+              if http != "201":
+                  attempts.append({"host": "Filebin", "outcome": "failed",
+                      "detail": f"HTTP {http}: {body[:500]} {err[:300]}"})
+                  return None
+              data = json.loads(body)
+              f = data.get("file", {})
+              b = data.get("bin", {})
+              if f.get("bytes") != SIZE or f.get("sha256") != SHA:
+                  attempts.append({"host": "Filebin", "outcome": "failed",
+                      "detail": f"response mismatch bytes={f.get('bytes')} sha256={f.get('sha256')}"})
+                  return None
+              # Verify download path: first GET sets verification cookie, then range GET
+              run(["curl", "-s", "-c", "jar.txt", "-o", "/dev/null", url], timeout=120)
+              code, headers, err = run(["curl", "-s", "-b", "jar.txt", "-r", "0-0",
+                  "-L", "-D", "-", "-o", "/dev/null", url], timeout=300)
+              total = None
+              for line in headers.splitlines():
+                  low = line.lower()
+                  if low.startswith("content-range:") and "/" in line:
+                      total = line.rsplit("/", 1)[-1].strip()
+                  if low.startswith("content-length:"):
+                      total = line.split(":", 1)[1].strip()
+              attempts.append({"host": "Filebin", "outcome": "success",
+                  "detail": f"201, bytes={f.get('bytes')}, sha256 verified by host, download range total={total}"})
+              return {"host": "Filebin", "url": url, "direct": True,
+                      "expiry": b.get("expired_at"),
+                      "verify_total_bytes": total,
+                      "note": "Direct download link (redirects to the file). First click may show a brief verification page, then the download starts."}
+
+          def try_buzzheavier():
+              code, out, err = run(["curl", "-sS", "-w", "\n%{http_code}",
+                  "-T", EXE, f"https://w.buzzheavier.com/{EXE}"])
+              body, _, http = out.rpartition("\n")
+              try:
+                  data = json.loads(body)
+                  fid = data.get("data", {}).get("id") or data.get("id")
+              except Exception:
+                  fid = None
+              if http not in ("200", "201") or not fid:
+                  attempts.append({"host": "Buzzheavier", "outcome": "failed",
+                      "detail": f"HTTP {http}: {body[:500]} {err[:300]}"})
+                  return None
+              expiry = (datetime.datetime.now(datetime.timezone.utc)
+                        + datetime.timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+              attempts.append({"host": "Buzzheavier", "outcome": "success",
+                  "detail": f"HTTP {http}, id={fid}"})
+              return {"host": "Buzzheavier", "url": f"https://buzzheavier.com/{fid}",
+                      "direct": False, "expiry": expiry,
+                      "note": "Download page link (browser verification may appear). Free files start with 8-day life, extended by downloads."}
+
+          def try_vikingfile():
+              code, out, err = run(["curl", "-sS", "https://vikingfile.com/api/get-server"], timeout=120)
+              try:
+                  server = json.loads(out).get("server")
+              except Exception:
+                  server = None
+              if not server:
+                  attempts.append({"host": "VikingFile", "outcome": "failed",
+                      "detail": f"get-server failed: {out[:300]} {err[:200]}"})
+                  return None
+              code, out, err = run(["curl", "-sS", "-w", "\n%{http_code}",
+                  "-F", "user=", "-F", "path=", "-F", f"file=@{EXE}", server])
+              body, _, http = out.rpartition("\n")
+              try:
+                  data = json.loads(body)
+                  link = data.get("url") or data.get("data", {}).get("url")
+              except Exception:
+                  link = None
+              if http not in ("200", "201") or not link:
+                  attempts.append({"host": "VikingFile", "outcome": "failed",
+                      "detail": f"HTTP {http}: {body[:500]} {err[:300]}"})
+                  return None
+              expiry = (datetime.datetime.now(datetime.timezone.utc)
+                        + datetime.timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+              attempts.append({"host": "VikingFile", "outcome": "success",
+                  "detail": f"HTTP {http}, url={link}"})
+              return {"host": "VikingFile", "url": link, "direct": False,
+                      "expiry": expiry,
+                      "note": "Download page link (ads/captcha on free plan). Files deleted 15 days after last download."}
+
+          for fn in (try_filebin, try_buzzheavier, try_vikingfile):
+              try:
+                  got = fn()
+              except Exception as e:
+                  attempts.append({"host": fn.__name__, "outcome": "failed",
+                      "detail": f"exception: {e}"})
+                  got = None
+              if got:
+                  result.update(got)
+                  result["success"] = True
+                  break
+
+          result["attempts"] = attempts
+          with open("whole-exe-link.json", "w") as fh:
+              json.dump(result, fh, indent=2)
+          print(json.dumps(result, indent=2))
+          PYEOF
+          python3 upload_whole.py
+
+      - name: Record link in release notes and publish result
+        if: always()
+        run: |
+          set -euo pipefail
+          test -f whole-exe-link.json || echo '{"success":false,"attempts":[]}' > whole-exe-link.json
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.md || true
+          python3 - <<'PYEOF'
+          import json, re
+          r = json.load(open("whole-exe-link.json"))
+          notes = open("notes.md").read() if __import__("os").path.exists("notes.md") else ""
+          notes = re.sub(r"\n?<!-- WHOLE-EXE-LINK -->.*?<!-- /WHOLE-EXE-LINK -->\n?",
+                         "\n", notes, flags=re.S).rstrip()
+          if r.get("success"):
+              section = f"""
+          <!-- WHOLE-EXE-LINK -->
+          ## Single whole-file EXE download
+
+          **[{r['exe']}]({r['url']})** — one whole file ({r['size']:,} bytes) hosted on {r['host']}.
+          Link expiry: {r.get('expiry') or 'not stated by host'}.
+          SHA256: `{r['sha256']}`
+          {r.get('note','')}
+          The 43 parts + DOWNLOAD-SETUP.bat below remain as permanent fallback.
+          <!-- /WHOLE-EXE-LINK -->
+          """
+              notes = notes + "\n" + section
+              open("notes.md", "w").write(notes)
+          PYEOF
+          if python3 -c "import json,sys; sys.exit(0 if json.load(open('whole-exe-link.json')).get('success') else 1)"; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
+          gh release upload "$TAG" whole-exe-link.json --repo "$GITHUB_REPOSITORY" --clobber
+          cat whole-exe-link.json
+
+      - name: Fail if no host accepted the whole EXE
+        run: |
+          python3 -c "import json,sys; r=json.load(open('whole-exe-link.json')); print('SUCCESS' if r.get('success') else 'ALL HOSTS FAILED'); sys.exit(0 if r.get('success') else 1)"
