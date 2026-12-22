@@ -400,7 +400,8 @@
  },
  "Landroid/os/UserHandle;": {
   "fields": [
-   ".field public static final SEM_ALL:Landroid/os/UserHandle;"
+   ".field public static final SEM_ALL:Landroid/os/UserHandle;",
+   ".field public static final SEM_OWNER:Landroid/os/UserHandle;"
   ],
   "methods": [
    ".method public static semGetCallingUserId()I\n    .locals 2\n    invoke-static {}, Landroid/os/Binder;->getCallingUid()I\n    move-result v0\n    const v1, 0x186a0\n    div-int/2addr v0, v1\n    return v0\n.end method",
