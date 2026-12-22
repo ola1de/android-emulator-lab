@@ -1310,7 +1310,7 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     local pre=0; adb_shell pm path "$pkg" | grep -q package: && pre=1
     # Provision U installs did not answer pm path in run 50954093477
     # (apk-missing for installed apps); pm list is the fallback.
-    if [ "$pre" = "0" ]; then adb_shell pm list packages | grep -qx "package:$pkg" && pre=1; fi
+    if [ "$pre" = "0" ]; then adb_shell pm list packages | tr -d '\r' | grep -qx "package:$pkg" && pre=1; fi
     local apk=""; apk=$(apk_for_pkg "$pkg")
     if [ "$pre" = "1" ]; then method="preinstalled-or-persisted"
     elif [ -n "$apk" ]; then
@@ -1318,6 +1318,10 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     else verdict="apk-missing"; fi
     if [ -z "$verdict" ]; then
       local launch; launch=$(adb_shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
+      # Launcher resolves under HOME, not LAUNCHER.
+      if ! printf '%s' "$launch" | grep -q '/'; then
+        launch=$(adb_shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME "$pkg" | tail -1 | tr -d '\r')
+      fi
       adb_shell am force-stop "$pkg" >/dev/null 2>&1 || true
       adb_logcat -c >/dev/null 2>&1 || true
       local lt0; lt0=$(now_s)
