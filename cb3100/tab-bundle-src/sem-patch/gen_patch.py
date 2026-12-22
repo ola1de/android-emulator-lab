@@ -269,6 +269,21 @@ EXTRA_FIELDS = {
 }
 
 
+EXTRA_METHODS = {
+    # Launcher FATAL run 51049206325: DeviceStateManagerWrapper
+    # constructs DeviceStateManager() directly (Samsung framework
+    # has a public no-arg ctor; AOSP only Context ctor). Fields stay
+    # null; wrapper calls may degrade, iterate on next FATAL.
+    "Landroid/hardware/devicestate/DeviceStateManager;": [
+        ".method public constructor <init>()V\n"
+        "    .locals 0\n"
+        "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+        "    return-void\n"
+        ".end method",
+    ],
+}
+
+
 def default_body(ret):
     if ret == "V":
         return 0, "    return-void"
@@ -312,6 +327,8 @@ def main():
         block = (f".method {flags} {name}{proto}\n"
                  f"    .locals {nlocals}\n{body}\n.end method")
         spec.setdefault(cls, {"fields": [], "methods": []})["methods"].append(block)
+    for cls, blocks in EXTRA_METHODS.items():
+        spec.setdefault(cls, {"fields": [], "methods": []})["methods"].extend(blocks)
     for cls, fl in sorted(fields.items()):
         spec.setdefault(cls, {"fields": [], "methods": []})["fields"] = sorted(fl)
 
