@@ -105,6 +105,19 @@ jobs:
           python3 cb3100/tab-bundle-src/sem-patch/gen_patch.py
           python3 cb3100/tab-bundle-src/sem-patch/patch_framework.py /tmp/framework.jar cb3100/tab-bundle-src/sem-stub.jar cb3100/tab-bundle-src/framework-patched.jar /tmp/smali
           ls -lh cb3100/tab-bundle-src/framework-patched.jar
+          # Iter12 verify: DeviceStateManager no-arg ctor must be a
+          # DEFINITION in the patched jar (iter10/11 substring dedup
+          # dropped it). Baksmali every dex, grep the class file.
+          mkdir -p /tmp/verify && cd /tmp/verify && unzip -q -o "$GITHUB_WORKSPACE/cb3100/tab-bundle-src/framework-patched.jar" 'classes*.dex'
+          FOUND=0
+          for d in classes*.dex; do
+            java -cp '/tmp/smali/*' com.android.tools.smali.baksmali.Main disassemble -o "$d.smali" "$d" >/dev/null 2>&1 || continue
+            f="$d.smali/android/hardware/devicestate/DeviceStateManager.smali"
+            if [ -f "$f" ]; then grep -n '^\.method' "$f" | head -20; grep -q '^\.method public constructor <init>()V' "$f" && FOUND=1; fi
+          done
+          cd "$GITHUB_WORKSPACE"
+          [ "$FOUND" = "1" ] || { echo "VERIFY FAIL: DeviceStateManager <init>()V definition absent from framework-patched.jar"; exit 1; }
+          echo "VERIFY OK: DeviceStateManager <init>()V definition present in framework-patched.jar"
           echo "framework-patched.jar OK (sem methods + stub dex, source sha pinned)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
