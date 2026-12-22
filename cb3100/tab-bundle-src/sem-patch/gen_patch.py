@@ -226,6 +226,11 @@ OVERRIDES = {
 }
 
 EXTRA_FIELDS = {
+    # Launcher FATAL run 51165197123 (next after DeviceStateManager
+    # whitelist fix): AppWidgetProviderInfo.semConfigure field.
+    "Landroid/appwidget/AppWidgetProviderInfo;": [
+        ".field public semConfigure:Landroid/content/ComponentName;",
+    ],
     "Landroid/content/res/Configuration;": [
         ".field public semDesktopModeEnabled:I",
         ".field public semDisplayDeviceType:I",
