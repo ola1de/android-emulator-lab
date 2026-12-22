@@ -1116,7 +1116,7 @@ GUESTEOF
   jsetp "$prof" adb_target "$ADB_TARGET"; jsetpn "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   [ -n "$CURRENT_EDITION" ] && jset_timing "$CURRENT_EDITION" "$prof" boot_to_android_home_s "$(elapsed "$T0")"
   {
-    for p in ro.build.version.release ro.build.version.sdk ro.build.fingerprint ro.product.model ro.product.cpu.abilist ro.dalvik.vm.native.bridge ro.hardware.egl ro.hardware.gralloc ro.opengles.version persist.waydroid.width persist.waydroid.height; do
+    for p in ro.build.version.release ro.build.version.sdk ro.build.fingerprint ro.product.model ro.product.cpu.abilist ro.dalvik.vm.native.bridge ro.hardware.egl ro.hardware.gralloc ro.hardware.hwcomposer ro.opengles.version persist.waydroid.width persist.waydroid.height; do
       echo "$p=$(adb_shell getprop $p | tr -d '\r')"
     done
     echo "== SurfaceFlinger GLES =="; adb_shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|OpenGL|renderer" | head -5
@@ -1124,7 +1124,7 @@ GUESTEOF
     echo "== BOOTCLASSPATH (zygote environ) =="; adb_shell "for p in \$(pidof zygote64 zygote); do tr '\0' '\n' < /proc/\$p/environ | grep -E 'BOOTCLASSPATH|DEX2OAT'; done" 2>/dev/null
     echo "== sem-stub.jar =="; adb_shell ls -l /system/framework/sem-stub.jar 2>&1
     echo "== vendor hw/egl libs =="; adb_shell ls /vendor/lib64/hw/ 2>&1; adb_shell ls /vendor/lib64/egl/ 2>&1
-    echo "== lab render + probe profile =="; ssh_sudo "cat /etc/s26-lab-render 2>/dev/null; echo; cat /run/s26/env 2>/dev/null; grep -E 'render|gralloc|egl' /var/lib/waydroid/waydroid.cfg 2>/dev/null"
+    echo "== lab render + probe profile =="; ssh_sudo "cat /etc/s26-lab-render 2>/dev/null; echo; cat /run/s26/env 2>/dev/null; grep -E 'render|gralloc|egl|drm_device' /var/lib/waydroid/waydroid.cfg 2>/dev/null; echo --vendor-build.prop--; grep -E 'gralloc|egl|hwcomposer' /var/lib/waydroid/overlay/vendor/build.prop 2>/dev/null; ls -l /usr/share/s26/bundle/apks/ 2>/dev/null | head -5"
     echo "== provision log tail =="; ssh_sudo "tail -60 /var/lib/s26/provision.log 2>/dev/null || tail -60 /var/log/s26-provision.log 2>/dev/null || ls -l /var/lib/s26/ 2>/dev/null"
     echo "== s26-session log tail =="; ssh_sudo "tail -40 /run/user/1000/s26-session.log 2>/dev/null || tail -40 /tmp/s26-session.log 2>/dev/null"
     echo "== pm counts =="; adb_shell "pm list packages | wc -l; pm list packages -a | wc -l" 2>&1
