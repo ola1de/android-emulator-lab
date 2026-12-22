@@ -59,6 +59,13 @@ jobs:
           echo "$DEXSTR" | grep -q 'getSalesCode' || { echo "sem-stub dex missing getSalesCode"; exit 1; }
           echo "$DEXSTR" | grep -q 'SemMultiWindowManager' || { echo "sem-stub dex missing SemMultiWindowManager"; exit 1; }
           echo "$DEXSTR" | grep -q 'SemHoverPopupWindow' || { echo "sem-stub dex missing SemHoverPopupWindow"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemPersonaManager' || { echo "sem-stub dex missing SemPersonaManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemClipboardManager' || { echo "sem-stub dex missing SemClipboardManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemEventDelegationManager' || { echo "sem-stub dex missing SemEventDelegationManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemWindowManager' || { echo "sem-stub dex missing SemWindowManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemEnterpriseDeviceManager' || { echo "sem-stub dex missing SemEnterpriseDeviceManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'SemDesktopModeManager' || { echo "sem-stub dex missing SemDesktopModeManager"; exit 1; }
+          echo "$DEXSTR" | grep -q 'TYPE_TOUCH' || { echo "sem-stub dex missing TYPE_TOUCH"; exit 1; }
           echo "sem-stub.jar OK (bootclasspath stub dex verified)"
       - name: Patch framework.jar with Samsung sem methods
         run: |
