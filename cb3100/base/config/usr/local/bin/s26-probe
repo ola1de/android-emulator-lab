@@ -256,7 +256,31 @@ def shared_bind():
         return f"shared bind failed: {e}"
 
 
-def set_waydroid_cfg(drm_device, software):
+RENDER_PROPS = {
+    "software": ("default", "swiftshader"),
+    "accelerated": ("gbm", "mesa"),
+    # Lab variants (run 50973396462: gbm buffers SIGSEGV in hwcomposer
+    # get_buffer_metadata_cros on presentDisplay). cros = minigbm_cros
+    # metadata path; gbm-swift/default-mesa isolate gralloc vs egl.
+    "cros": ("cros", "mesa"),
+    "gbm-swift": ("gbm", "swiftshader"),
+    "default-mesa": ("default", "mesa"),
+    "minigbm": ("minigbm", "mesa"),
+}
+
+
+def lab_render_override():
+    # Lab-only GPU variant gate: file baked ONLY into LAB_MODE images
+    # (build-image LAB_RENDER) and honoured ONLY with /etc/s26-lab-mode.
+    # Never present on a user ISO.
+    if Path("/etc/s26-lab-mode").exists():
+        v = read("/etc/s26-lab-render").strip()
+        if v in RENDER_PROPS:
+            return v
+    return ""
+
+
+def set_waydroid_cfg(drm_device, software, render_mode=""):
     if not WAYDROID_CFG.exists():
         return "waydroid.cfg absent (first-boot init will apply profile later)"
     import configparser
@@ -269,12 +293,10 @@ def set_waydroid_cfg(drm_device, software):
         cfg.set("waydroid", "drm_device", drm_device)
     if not cfg.has_section("properties"):
         cfg.add_section("properties")
-    if software:
-        cfg.set("properties", "ro.hardware.gralloc", "default")
-        cfg.set("properties", "ro.hardware.egl", "swiftshader")
-    else:
-        cfg.set("properties", "ro.hardware.gralloc", "gbm")
-        cfg.set("properties", "ro.hardware.egl", "mesa")
+    gralloc, egl = RENDER_PROPS.get(
+        render_mode, RENDER_PROPS["software" if software else "accelerated"])
+    cfg.set("properties", "ro.hardware.gralloc", gralloc)
+    cfg.set("properties", "ro.hardware.egl", egl)
     with open(WAYDROID_CFG, "w") as f:
         cfg.write(f)
     return "waydroid.cfg updated"
@@ -338,7 +360,11 @@ def main():
     if not bench or bench.get("tier") in ("unknown", "unknown-nopersist"):
         bench = {"tier": "skipped", "note": "s26.nobench / skip-bench flag"} if nobench else benchmark(persist_dir)
 
-    cfg_note = set_waydroid_cfg(chosen["node"] if chosen and not software else None, software)
+    render_mode = lab_render_override() or ("software" if software else "accelerated")
+    if render_mode == "software":
+        software = True
+    cfg_note = set_waydroid_cfg(chosen["node"] if chosen and not software else None,
+                                software, render_mode)
 
     win_parts = windows_dual_detect()
     shared_note = shared_bind()
@@ -367,7 +393,7 @@ def main():
         "ram_mb": ram_kb // 1024,
         "render_nodes": nodes,
         "chosen_render_node": chosen["node"] if chosen else None,
-        "render_mode": "software" if software else "accelerated",
+        "render_mode": render_mode,
         "software_reason": software_reason,
         "panel": {"width": mode[0], "height": mode[1]},
         "usb_speed_mbps": boot_usb_speed(),
@@ -382,7 +408,7 @@ def main():
 
     wlr = chosen["card"] if chosen and chosen["card"] else ""
     env = [
-        f"S26_RENDER_MODE={'software' if software else 'accelerated'}",
+        f"S26_RENDER_MODE={render_mode}",
         f"S26_DRM_DEVICE={chosen['node'] if chosen else ''}",
         f"S26_WLR_DRM_DEVICES={wlr}",
         f"S26_WIDTH={mode[0]}",
