@@ -62,7 +62,7 @@ echo "session-start client pid=$SESSION_PID"
 # stopped the session (freezing Android) while first-boot proof
 # was still in flight (run 50770752961).
 deadline=$(( $(date +%s) + 3600 ))
-PROVISION_ATTEMPTED=0
+PROVISION_ATTEMPTS=0
 UI_PID=""
 LAST_BC=""
 POLL_N=0
@@ -80,25 +80,35 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         LAST_BC="$bc"
     fi
     if [ "$bc" = "1" ]; then
-        # Connect the UI client FIRST: with no show-full-ui client
-        # the container froze ~60s after ready (run 50845045279).
-        # show-full-ui blocks while the UI is up, so background it
-        # and supervise it below; provisioning then switches HOME
-        # to the Tab launcher under the live UI.
-        if [ -z "$UI_PID" ]; then
+        # Provision BEFORE connecting the UI client. Run 50874132749:
+        # show-full-ui connected at the boot_completed second and the
+        # vendor hwcomposer then SIGABRT-looped in presentDisplay
+        # ('Binder threadpool cannot be shrunk after starting');
+        # init killed surfaceflinger+zygote and core services
+        # (role/package/settings/activity) never became readable, so
+        # provision could not set HOME. The background session-start
+        # client alone kept the container RUNNING for the whole run,
+        # so the UI client is not needed to prevent freezing while
+        # provisioning. Provision first (U installs run while
+        # system_server services register; provision's HOME section
+        # waits for role/package services), then show the UI.
+        if [ ! -f /var/lib/s26/firstboot-done ] && [ "$PROVISION_ATTEMPTS" -lt 2 ]; then
+            PROVISION_ATTEMPTS=$((PROVISION_ATTEMPTS + 1))
+            echo "firstboot-done absent after boot_completed; provision-only firstboot attempt $PROVISION_ATTEMPTS $(date -Is)"
+            S26_PROVISION_ONLY=1 /usr/local/bin/s26-firstboot || echo "provision-only firstboot reported problems (continuing)"
+            echo "provision-only firstboot attempt $PROVISION_ATTEMPTS finished $(date -Is); marker=$(test -f /var/lib/s26/firstboot-done && echo present || echo absent)"
+            # Retry only when HOME failed because services were not
+            # yet readable; other failures would just repeat.
+            if [ ! -f /var/lib/s26/firstboot-done ] && ! grep -q "Can't find service" /var/lib/s26/provision.log 2>/dev/null; then
+                PROVISION_ATTEMPTS=2
+            fi
+        fi
+        # Connect the UI client after provisioning (or immediately
+        # when first boot already completed on a previous boot).
+        if [ -z "$UI_PID" ] && { [ -f /var/lib/s26/firstboot-done ] || [ "$PROVISION_ATTEMPTS" -ge 2 ]; }; then
             waydroid show-full-ui &
             UI_PID=$!
             echo "show-full-ui started pid=$UI_PID $(date -Is)"
-        fi
-        # Provision once Android is up: U installs + HOME role.
-        # The provision-only firstboot pass skips staging/session
-        # start, polls boot_completed, runs s26-provision and
-        # writes the marker only on provision rc=0.
-        if [ "$PROVISION_ATTEMPTED" = "0" ] && [ ! -f /var/lib/s26/firstboot-done ]; then
-            PROVISION_ATTEMPTED=1
-            echo "firstboot-done absent after boot_completed; running provision-only firstboot $(date -Is)"
-            S26_PROVISION_ONLY=1 /usr/local/bin/s26-firstboot || echo "provision-only firstboot reported problems (continuing)"
-            echo "provision-only firstboot finished $(date -Is); marker=$(test -f /var/lib/s26/firstboot-done && echo present || echo absent)"
         fi
         # Lab images only: adbd TCP for the test harness. Firstboot props
         # race the container auto-start, so enable explicitly once up.
@@ -110,17 +120,17 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
             echo "lab: adbd TCP 5555 enabled"
         fi
     fi
-    # Supervise the UI client: clean exit ends the session;
-    # nonzero exit restarts it on the next poll.
+    # Supervise the UI client: this is a single-purpose kiosk, so
+    # any UI exit (clean or not) restarts it on the next poll.
+    # Run 50874132749: show-full-ui exited rc=0 when surfaceflinger
+    # died under the composer crash loop and the old clean-exit
+    # path ended the whole session, leaving a zombie under cage.
     if [ -n "$UI_PID" ] && ! kill -0 "$UI_PID" 2>/dev/null; then
         wait "$UI_PID"
         UI_RC=$?
         UI_PID=""
-        if [ "$UI_RC" = "0" ]; then
-            echo "Android UI exited cleanly"
-            exit 0
-        fi
         echo "show-full-ui exited rc=$UI_RC; restarting on next poll"
+        sleep 5
     fi
     sleep 5
 done
