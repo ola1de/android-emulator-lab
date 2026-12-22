@@ -319,7 +319,16 @@ def main():
                 promoted = []
                 for sig in list(skipped):
                     defn = defined.get(sig, "")
-                    if defn.startswith(".method ") and " public " not in f" {defn} ":
+                    if " blacklist " in f" {defn} ":
+                        # Hiddenapi blacklist is the real block:
+                        # DeviceStateManager.<init>()V is
+                        # ".method public constructor blacklist
+                        # <init>()V" in AOSP (bundle 51156812988).
+                        newdef = defn.replace(" blacklist ", " whitelist ")
+                        text = text.replace(defn, newdef, 1)
+                        promoted.append(f"{defn} -> {newdef}")
+                        skipped.remove(sig)
+                    elif defn.startswith(".method ") and " public " not in f" {defn} ":
                         parts = defn.split()
                         parts = [x for x in parts if x not in ("private", "protected")]
                         parts.insert(1, "public")
@@ -334,8 +343,8 @@ def main():
                 if cls == "Landroid/hardware/devicestate/DeviceStateManager;":
                     print(f"{info.filename}: {cls} add={[m.splitlines()[0] for m in add]} skipped={skipped} promoted={promoted}")
                     ok = any("<init>()V" in m.splitlines()[0] for m in add) or \
-                        any("<init>()V" in x and "public" in x for x in promoted) or \
-                        "public" in defined.get("<init>()V", "")
+                        any("<init>()V" in x and "whitelist" in x for x in promoted) or \
+                        "whitelist" in defined.get("<init>()V", "")
                     if not ok:
                         raise SystemExit("DeviceStateManager <init>()V patch did not land")
                 if add:
