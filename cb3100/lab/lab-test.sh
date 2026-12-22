@@ -1308,6 +1308,9 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     log "[$prof/$CURRENT_EDITION] APP $pkg"
     local verdict="" method="none" detail="" launch_s=""
     local pre=0; adb_shell pm path "$pkg" | grep -q package: && pre=1
+    # Provision U installs did not answer pm path in run 50954093477
+    # (apk-missing for installed apps); pm list is the fallback.
+    if [ "$pre" = "0" ]; then adb_shell pm list packages | grep -qx "package:$pkg" && pre=1; fi
     local apk=""; apk=$(apk_for_pkg "$pkg")
     if [ "$pre" = "1" ]; then method="preinstalled-or-persisted"
     elif [ -n "$apk" ]; then
@@ -1331,7 +1334,9 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
       pid=$(adb_shell pidof "$pkg" | tr -d '\r')
       adb_logcat -d > "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true
       local fatal native crashbuf topact
-      fatal=$(grep -c "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
+      # Process-matched FATAL only: HoneyBoard (IME) crashed in
+      # every app window in run 50954093477 and polluted verdicts.
+      fatal=$(grep -A1 "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null | grep -c "Process: $pkg," || true)
       native=$(grep -ciE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" 2>/dev/null || true)
       crashbuf=$(adb_logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION" || true)
       topact=$(adb_shell dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY | tr -d '\r')
@@ -1340,7 +1345,7 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
         else verdict="no-window"; detail="pid=$pid top=${topact:-none} crashbuf=$crashbuf"; fi
       elif [ -n "${pid:-}" ]; then verdict="crash-other"; detail="pid=$pid fatal=$fatal crashbuf=$crashbuf"
       elif [ "${native:-0}" != "0" ]; then verdict="crash-native"; detail=$(grep -iE "$NATIVE_RE" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -2 | tr '\n' ' ' | cut -c1-300)
-      elif [ "${fatal:-0}" != "0" ]; then verdict="crash-other"; detail=$(grep -A2 "FATAL EXCEPTION" "$LOGS/$prof-$num-$pkg.logcat.txt" | head -3 | tr '\n' ' ' | cut -c1-300)
+      elif [ "${fatal:-0}" != "0" ]; then verdict="crash-other"; detail=$(grep -A2 "Process: $pkg," "$LOGS/$prof-$num-$pkg.logcat.txt" | head -3 | tr '\n' ' ' | cut -c1-300)
       elif ! printf '%s' "$launch" | grep -q '/'; then verdict="no-launcher"; detail="pid=none"
       else verdict="launch-timeout"; detail="pid=none fatal=0 native=0"; fi
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 2
