@@ -28,7 +28,9 @@ MARKERS = [b"semGetMyUserId", b"semIsResumed", b"semGetCurrentUser",
            b"semDesktopModeEnabled", b"SEM_INT", b"SEM_PLATFORM_INT",
            b"SemPersonaManager", b"SemClipboardManager",
            b"SemEventDelegationManager", b"semclipboard",
-           b"semeventdelegator", b"SEM_ALL", b"semAddAudioTag"]
+           b"semeventdelegator", b"SEM_ALL", b"SEM_OWNER",
+           b"semAddAudioTag", b"desktopmode", b"SemDesktopModeManager",
+           b"SemWindowManager", b"SemEnterpriseDeviceManager", b"TYPE_TOUCH"]
 
 
 def run(cmd):
@@ -61,6 +63,9 @@ SEM_SERVICES = [
      "Lcom/samsung/android/knox/SemPersonaManager;"),
     ("semeventdelegator",
      "Lcom/samsung/android/sepunion/SemEventDelegationManager;"),
+    # Gallery getSystemService("desktopmode") cast (run 50954093477).
+    ("desktopmode",
+     "Lcom/samsung/android/desktopmode/SemDesktopModeManager;"),
 ]
 
 
@@ -225,6 +230,22 @@ def patch_userhandle_sem_all(smali_dir):
         anchor + "\n\n    sput-object v0, " + field_ref,
         1,
     )
+    # SEM_OWNER = OWNER (MyFiles FATAL run 50954093477), assigned
+    # right after OWNER is stored while v0 holds that instance.
+    owner_ref = "Landroid/os/UserHandle;->SEM_OWNER:Landroid/os/UserHandle;"
+    owner_anchor = "    sput-object v0, Landroid/os/UserHandle;->OWNER:Landroid/os/UserHandle;"
+    if "SEM_OWNER:Landroid/os/UserHandle;" in text and \
+            f"sput-object v0, {owner_ref}" not in text:
+        if owner_anchor in text:
+            text = text.replace(
+                owner_anchor,
+                owner_anchor + "\n\n    sput-object v0, " + owner_ref,
+                1,
+            )
+            print("UserHandle SEM_OWNER assigned from OWNER in <clinit>")
+        else:
+            print("UserHandle OWNER <clinit> anchor not found")
+            return False
     f.write_text(text)
     print("UserHandle SEM_ALL assigned from ALL in <clinit>")
     return True
