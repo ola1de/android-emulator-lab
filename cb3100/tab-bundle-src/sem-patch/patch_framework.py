@@ -287,19 +287,38 @@ def main():
                     continue
                 found.add(cls)
                 text = f.read_text()
-                add = []
+                # Exact definition-line dedup ONLY. Substring dedup
+                # silently dropped DeviceStateManager.<init>()V in
+                # iter10/11: "<init>()V" already occurs in that class
+                # as the Object.<init>()V super-call, so the ctor
+                # patch never landed (no member line, launcher FATAL
+                # runs 51077208488/51110221352).
+                defined = set()
+                for ln in text.splitlines():
+                    s = ln.strip()
+                    if s.startswith(".method ") or s.startswith(".field "):
+                        defined.add(s.split()[-1])
+                add, skipped = [], []
                 for fld in patch["fields"]:
                     name = fld.split()[-1]
-                    if name not in text:
-                        add.append(fld)
+                    (skipped if name in defined else add).append(fld if name in defined else fld)
+                    if name in defined:
+                        skipped[-1] = name
                 for meth in patch["methods"]:
                     sig = meth.splitlines()[0].split()[-1]
-                    if sig not in text:
+                    if sig in defined:
+                        skipped.append(sig)
+                    else:
                         add.append(meth)
+                if cls == "Landroid/hardware/devicestate/DeviceStateManager;":
+                    print(f"{info.filename}: {cls} add={[m.splitlines()[0] for m in add]} skipped={skipped}")
+                    if "<init>()V" in skipped or not any("<init>()V" in m.splitlines()[0] for m in add):
+                        raise SystemExit("DeviceStateManager <init>()V patch did not land")
                 if add:
                     f.write_text(text.rstrip() + "\n\n" + "\n\n".join(add) + "\n")
                     changed = True
-                    print(f"{info.filename}: {cls} +{len(add)} members")
+                    print(f"{info.filename}: {cls} +{len(add)} members"
+                          + (f" (already-defined: {skipped})" if skipped else ""))
             if patch_context_impl(smali_dir):
                 changed = True
                 context_patched = True
