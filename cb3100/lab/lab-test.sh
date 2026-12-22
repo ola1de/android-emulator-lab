@@ -1570,6 +1570,26 @@ pc_profile_distinct() { # $1 profB $2 profA
   jsetp "$1" simulation_note "Lab simulation only (QEMU DMI/hardware change). Real second-PC test = user ProBook."
 }
 
+# Release the held show-full-ui client (lab gate in s26-session) and
+# record whether core services survive the UI connect. Separate
+# evidence only: the software-render hwcomposer crash loop must not
+# gate waydroid_ok/app verdicts proven headless.
+ui_connect_test() { # $1 profile
+  local prof="$1"
+  ssh_sudo "sh -c 'mkdir -p /run/s26 && touch /run/s26/lab-ui-go'" >/dev/null 2>&1 || true
+  log "[$prof] lab-ui-go touched; waiting 60s for show-full-ui connect"
+  sleep 60
+  local holders; holders=$(wshell cmd role get-role-holders android.app.role.HOME 2>&1 | head -1 | tr -d '\r')
+  log "[$prof] ui_connect HOME holders after UI connect: [$holders]"
+  if [ "$holders" = "com.sec.android.app.launcher" ]; then
+    jsetp "$prof" ui_connect "1"
+  else
+    jsetp "$prof" ui_connect "0 holders=[$holders] (hwcomposer presentDisplay crash loop suspected; see diag)"
+  fi
+  adb_screencap "$prof-91-ui-connect" || true
+  qemu_screendump "$prof-91b-kiosk-ui"
+}
+
 run_open_suite() {
   log "=== TAB-OPEN EDITION SUITE (priority 1: his Dell test order) ==="
   make_open_persistence "$PERSIST_OPEN" 6G tabopen || log "WARN open persistence creation failed"
@@ -1582,6 +1602,7 @@ run_open_suite() {
       dex_window_test OA
       checklist_aosp_probe OA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap OA-90-final-home || true
+      ui_connect_test OA
       adb_logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-OA-full.txt" 2>/dev/null || true
     else
       write_markers OA "$OPEN_TOKEN" "$OFFLINE_OPEN_TOKEN"; coexistence_checks OA
@@ -1623,6 +1644,7 @@ run_private_suite() {
       run_apps PA full
       dex_window_test PA
       adb_shell input keyevent 3 >/dev/null 2>&1 || true; sleep 3; adb_screencap PA-90-final-home || true
+      ui_connect_test PA
       adb_logcat -d -b main,system,crash -v threadtime > "$LOGS/logcat-PA-full.txt" 2>/dev/null || true
     else
       write_markers PA "$PRIV_TOKEN" "$OFFLINE_PRIV_TOKEN"
