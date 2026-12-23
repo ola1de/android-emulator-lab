@@ -280,6 +280,23 @@ EXTRA_FIELDS = {
 
 
 EXTRA_METHODS = {
+    # Calendar FATAL run 51259219576: Settings$System.semGetIntForUser
+    # missing (not in sem-surface harvest). Delegate to AOSP hidden
+    # getIntForUser with same signature shape.
+    "Landroid/provider/Settings$System;": [
+        ".method public static semGetIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I\n"
+        "    .locals 1\n"
+        "    invoke-static {p0, p1, p2, p3}, Landroid/provider/Settings$System;->getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I\n"
+        "    move-result v0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public static semGetStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;\n"
+        "    .locals 1\n"
+        "    invoke-static {p0, p1, p2}, Landroid/provider/Settings$System;->getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;\n"
+        "    move-result-object v0\n"
+        "    return-object v0\n"
+        ".end method",
+    ],
     # Launcher FATAL run 51049206325: DeviceStateManagerWrapper
     # constructs DeviceStateManager() directly (Samsung framework
     # has a public no-arg ctor; AOSP only Context ctor). Fields stay
