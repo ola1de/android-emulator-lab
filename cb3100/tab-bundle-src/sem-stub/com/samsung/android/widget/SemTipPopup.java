@@ -8,6 +8,9 @@ public class SemTipPopup {
     public SemTipPopup(android.view.View anchor, boolean showArrow) {}
     public SemTipPopup(android.content.Context context, boolean showArrow) {}
     public SemTipPopup(android.content.Context context, int mode) {}
+    public void setTargetPosition(int x, int y) {}
+    public void setTargetPosition(android.view.View anchor, int x, int y) {}
+    public void show() {}
     public void setMessage(CharSequence message) {}
     public void setMessage(int resId) {}
     public void setExpandedMessage(CharSequence message) {}
