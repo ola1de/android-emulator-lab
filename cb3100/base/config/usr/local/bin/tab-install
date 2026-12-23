@@ -654,7 +654,7 @@ fi
 
 # Boot menu.
 if [ "$EDITION" = "private" ]; then
-    ROOTSPEC="root=/dev/mapper/tabroot cryptdevice=UUID=$LUKSUUID:tabroot rootfstype=ext4"
+    ROOTSPEC="root=/dev/mapper/tabroot cryptopts=target=tabroot,source=UUID=$LUKSUUID,key=none rootfstype=ext4"
     KPATH="/vmlinuz-$KVER"; IPATH="/initrd.img-$KVER"
     BOOTFSUUID="$BOOTUUID"
 else
