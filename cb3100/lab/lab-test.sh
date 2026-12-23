@@ -1742,7 +1742,10 @@ run_migration() {
     jset migration backup_method "ssh lab tar of /live/persistence (helper absent)"
   fi
   if ! ssh_guest 'ls /mnt/tab-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar; then
-    ssh_sudo "sh -c 'mkdir -p /mnt/tab-shared/mig-backup && tar -C /live/persistence/tabopen -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar . 2>/dev/null || tar -C /live/persistence/s26open -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar . 2>/dev/null || tar -C /live/persistence -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar .'" >>"$MAIN_LOG" 2>&1 || true
+    # Correct source is the live persistence mount; exclude bulky
+    # waydroid images so tar fits shared exFAT (run 51272289469
+    # truncated -> restore "not a tar", migration_ok=0).
+    ssh_sudo "sh -c 'mkdir -p /mnt/tab-shared/mig-backup; SRC=$(ls -d /run/live/persistence/* 2>/dev/null | head -1); [ -n \"$SRC\" ] || SRC=/live/persistence; tar -C \"$SRC\" --exclude=./var/lib/waydroid/images --exclude=./var/cache -cf /mnt/tab-shared/mig-backup/lab-mig-backup.tar .'" >>"$MAIN_LOG" 2>&1 || true
     ssh_guest 'ls -lh /mnt/tab-shared/mig-backup/ 2>/dev/null' | tee -a "$MAIN_LOG"
   fi
   ssh_guest 'ls /mnt/tab-shared/mig-backup/*.tar 2>/dev/null' | grep -q tar && jset migration backup_ok "1" || jset migration backup_ok "0"
