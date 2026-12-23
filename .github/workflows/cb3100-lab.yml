@@ -101,6 +101,11 @@ on:
         description: "Lab-only GPU variant baked into Tab-Private lab ISO (same values as lab_render_open)"
         type: string
         default: ""
+      image_flavour:
+        description: "lab = LAB_MODE lab ISOs + harness; user = non-lab user ISOs (Tab-Open.iso/Tab-Private.iso, no lab user/sshd/lab-mode), build only, harness skipped"
+        type: choice
+        options: [lab, user]
+        default: lab
       luks_lab_passphrase:
         description: "Ephemeral LAB-ONLY passphrase for harness-created LUKS test volumes (never a user secret; default matches base tab-lab-luks-setup)"
         type: string
@@ -188,11 +193,18 @@ jobs:
           case "$WAYDROID_OTA_SYSTEM" in *a15*|*22.2*) TRACK=a15 ;; *) TRACK=a16-qpr2 ;; esac
           # Base EDITION contract: private|open (Tab matrix names map onto it;
           # TAB_EDITION carries the Tab name for bases that accept it).
-          case "$EDITION" in tab_private) BASE_EDITION=private; WANT="Tab-Private-lab.iso"; LAB_RENDER="$LAB_RENDER_PRIVATE" ;; tab_open) BASE_EDITION=open; WANT="Tab-Open-lab.iso"; LAB_RENDER="$LAB_RENDER_OPEN" ;; *) echo "unknown edition $EDITION"; exit 1 ;; esac
+          case "$EDITION" in tab_private) BASE_EDITION=private; LAB_RENDER="$LAB_RENDER_PRIVATE" ;; tab_open) BASE_EDITION=open; LAB_RENDER="$LAB_RENDER_OPEN" ;; *) echo "unknown edition $EDITION"; exit 1 ;; esac
+          if [ "${{ inputs.image_flavour }}" = "user" ]; then
+            LAB_MODE_V=0; OUTPUT_V=user; LAB_RENDER=""
+            case "$EDITION" in tab_private) WANT="Tab-Private.iso" ;; tab_open) WANT="Tab-Open.iso" ;; esac
+          else
+            LAB_MODE_V=1; OUTPUT_V=lab
+            case "$EDITION" in tab_private) WANT="Tab-Private-lab.iso" ;; tab_open) WANT="Tab-Open-lab.iso" ;; esac
+          fi
           export LAB_RENDER; echo "LAB_RENDER=$LAB_RENDER"
-          echo "EDITION=$EDITION BASE_EDITION=$BASE_EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=1 OUTPUT=lab WANT=$WANT"
+          echo "EDITION=$EDITION BASE_EDITION=$BASE_EDITION ANDROID_TRACK=$TRACK WAYDROID_TYPE=$SYSTEM_TYPE LAB_MODE=$LAB_MODE_V OUTPUT=$OUTPUT_V WANT=$WANT"
           cd cb3100/base
-          LAB_MODE=1 OUTPUT=lab EDITION="$BASE_EDITION" TAB_EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
+          LAB_MODE="$LAB_MODE_V" OUTPUT="$OUTPUT_V" EDITION="$BASE_EDITION" TAB_EDITION="$EDITION" ANDROID_TRACK="$TRACK" WAYDROID_TYPE="$SYSTEM_TYPE" \
             ASSET_BUNDLE="$ASSET_BUNDLE" ASSET_BUNDLE_DIR="$ASSET_BUNDLE" ASSETS_DIR="$ASSET_BUNDLE/media" \
             S26_ASSET_BUNDLE="$ASSET_BUNDLE" S26_ASSET_BUNDLE_DIR="$ASSET_BUNDLE" S26_ASSETS_DIR="$ASSET_BUNDLE/media" \
             TAB_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" S26_LAB_LUKS_PASSPHRASE="$LUKS_LAB_PASSPHRASE" \
@@ -222,7 +234,7 @@ jobs:
 
   lab:
     needs: build-image
-    if: always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
+    if: always() && inputs.image_flavour != 'user' && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
