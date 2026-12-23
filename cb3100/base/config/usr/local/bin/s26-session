@@ -80,6 +80,13 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         LAST_BC="$bc"
     fi
     if [ "$bc" = "1" ]; then
+        # Healthy Android: push the failure deadline out. The 3600s
+        # deadline is a boot-failure deadline only; run 51210629334
+        # OA hit it during the app matrix (~02:03Z, session start
+        # ~01:03Z) and s26-session stopped a healthy session, so all
+        # 31 OA apps recorded install-fail (pm empty/session stopped).
+        # On the Dell this would kill Android after 1 hour of use.
+        deadline=$(( $(date +%s) + 3600 ))
         # Provision BEFORE connecting the UI client. Run 50874132749:
         # show-full-ui connected at the boot_completed second and the
         # vendor hwcomposer then SIGABRT-looped in presentDisplay
