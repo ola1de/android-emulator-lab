@@ -647,6 +647,59 @@ def stage_vendor_props(overlay, vendor_img, explicit, check):
         reader.close()
 
 
+def stage_system_props(overlay, system_img, explicit, check):
+    """Patch ro.hardware.gralloc/egl in a full copy of system
+    build.prop staged at overlay/system/build.prop. Iter15: cfg
+    [properties] gralloc=default and overlay/vendor/build.prop
+    both left runtime gralloc=minigbm (51210629334: cfg shows
+    default, getprop minigbm) — vendor overlay does not shadow
+    the vendor mount, and waydroid props load after vendor
+    build.prop for this ro.*. System build.prop loads before
+    vendor in init and overlay/system DOES shadow (framework.jar
+    proof), so this is the route that can actually set gralloc.
+    """
+    staged, errors, diag = [], [], []
+    mode = render_mode()
+    gralloc = RENDER_GRALLOC[mode]
+    img = Path(system_img) if system_img else next(
+        (Path(c) for c in RUNTIME_SYSTEM_IMGS if Path(c).is_file()), None)
+    if img is None or not img.is_file():
+        diag.append(f"system props: no system.img (mode={mode} gralloc={gralloc} NOT applied)")
+        return staged, errors, diag
+    reader = ImageReader(img, diag, tmp_base=overlay.parent)
+    try:
+        raw = None
+        for cand in ("/system/build.prop", "/build.prop"):
+            raw = reader.cat(cand)
+            if raw:
+                diag.append(f"system props: read {cand} from {img}")
+                break
+        if not raw:
+            diag.append("system props: build.prop unreadable in system.img")
+            return staged, errors, diag
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        out, seen = [], set()
+        for ln in text.splitlines():
+            if ln.startswith("ro.hardware.gralloc="):
+                out.append(f"ro.hardware.gralloc={gralloc}"); seen.add("gralloc")
+            elif ln.startswith("ro.hardware.egl="):
+                out.append("ro.hardware.egl=mesa"); seen.add("egl")
+            else:
+                out.append(ln)
+        if "gralloc" not in seen:
+            out.append(f"ro.hardware.gralloc={gralloc}")
+        if "egl" not in seen:
+            out.append("ro.hardware.egl=mesa")
+        diag.append(f"system props: mode={mode} ro.hardware.gralloc={gralloc} ro.hardware.egl=mesa -> overlay/system/build.prop")
+        if not check:
+            atomic_write_bytes(overlay / "system" / "build.prop",
+                               ("\n".join(out) + "\n").encode())
+        staged.append(f"system/build.prop gralloc={gralloc} egl=mesa (mode={mode})")
+        return staged, errors, diag
+    finally:
+        reader.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", default="/usr/share/s26/bundle")
@@ -737,11 +790,17 @@ def main():
         check=args.check, sem_stub_path=sem_stub)
     staged.extend(bc_staged)
     missing.extend(bc_errors)
+    sp_staged, sp_errors, sp_diag = stage_system_props(
+        overlay, args.system_img, explicit=bool(args.system_img),
+        check=args.check)
+    staged.extend(sp_staged)
+    missing.extend(sp_errors)
     vp_staged, vp_errors, vp_diag = stage_vendor_props(
         overlay, args.vendor_img, explicit=bool(args.vendor_img),
         check=args.check)
     staged.extend(vp_staged)
     missing.extend(vp_errors)
+    bc_diag.extend(sp_diag)
     bc_diag.extend(vp_diag)
 
     for s in staged:
