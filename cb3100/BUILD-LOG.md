@@ -146,3 +146,6 @@
 - Iteration 13: semConfigure field; U pm via /home/s26/.local/share/waydroid/data + plain waydroid form first. Split matrices reusing 51165197123 images dispatched parallel.
 - Bundle 51183358194 FAILED curl(18) system zip again; added curl --retry 5 --retry-all-errors, redispatch.
 - Bundle 51185458925 SUCCESS iter13 sha256 952e0640d683d57b5bb28dc541ca1e570e237f862ff14b61cafd8b0680e05734 (AppWidgetProviderInfo +1). Lab a-only OA+PA software rebuild.
+- Split matrices (images 51165197123): private-ab 51183396616 SUCCESS wrong_pass_x2=1 persistence_reboot=1 profile_b/second-PC=1 (results 17604176874); open-ab 51183372896 SUCCESS persistence_reboot=1 profile_b=1 dex=works (17605243076); migration 51183421375 FAILED no artifacts (unproven); install 51183443816 still running at last check.
+- Lab 51191046086 iter13 a-only: waydroid_ok=1 home launcher ui_connect=0 both, screencaps 4078 blank. U installs partially FIXED (smartmirroring/clipboardedge/calendar pm-direct Success/popupcalculator pm-verified; reminder/voicenote INSTALL_FAILED_DUPLICATE_PACKAGE pending). Next launcher FATAL DeviceStateManager$FoldStateListener <init>(Context,Consumer). Apps OA runs4 install-fail17 crash3; PA runs5 install-fail14 crash3. Results 17610715510 images 17603174161/17605220818.
+- Iteration 14: FoldStateListener ctor; provision pending-install wait/recheck before pm direct.
