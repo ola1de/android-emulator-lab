@@ -4,6 +4,8 @@ package com.samsung.android.widget;
  * Inert popup; constructors cover common Samsung signatures. */
 public class SemTipPopup {
     public SemTipPopup(android.content.Context context) {}
+    public SemTipPopup(android.view.View anchor) {}
+    public SemTipPopup(android.view.View anchor, boolean showArrow) {}
     public SemTipPopup(android.content.Context context, boolean showArrow) {}
     public SemTipPopup(android.content.Context context, int mode) {}
     public void setMessage(CharSequence message) {}
