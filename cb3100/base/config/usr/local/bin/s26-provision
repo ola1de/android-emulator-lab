@@ -123,7 +123,7 @@ PYEOF
             # (INSTALL_FAILED_DUPLICATE_PACKAGE on pm direct,
             # run 51191046086 reminder/voicenote): wait + recheck.
             W=0
-            while [ "$W" -lt 60 ]; do
+            while [ "$W" -lt 300 ]; do
                 if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
                     echo "INSTALL OK $pkg (pending install completed, pm-verified)"; installed=1; break
                 fi
@@ -143,6 +143,19 @@ PYEOF
                 echo "attempt [pm install direct] rc=$RC out=[$OUT]"
                 if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
                     echo "INSTALL OK $pkg (pm direct, pm-verified)"; installed=1
+                else
+                    # Duplicate-pending (voicenote 68MB, runs
+                    # 51191046086/51210629334): the waydroid-form
+                    # install is still scanning/dexopting and does
+                    # land later (PA matrix found it installed).
+                    # Wait for it instead of recording INSTALL FAIL.
+                    W=0
+                    while [ "$W" -lt 300 ]; do
+                        if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
+                            echo "INSTALL OK $pkg (pending install completed after pm-direct duplicate, pm-verified)"; installed=1; break
+                        fi
+                        sleep 10; W=$((W + 10))
+                    done
                 fi
             else
                 echo "cp to container /data/local/tmp failed: $(cat /tmp/s26-cp.out 2>/dev/null)"
