@@ -548,6 +548,7 @@ wait_linux() {
   for i in $(seq 1 72); do
     kill -0 "$QEMU_PID" 2>/dev/null || { jsetp "$prof" boot_evidence "qemu-died"; return 1; }
     if serial_has "Failed to boot both|you need to load the kernel"; then jsetp "$prof" boot_evidence "grub-kernel-not-found"; jsetp "$prof" boot_ok "0"; return 1; fi
+    if serial_has "Dropping to a shell|ALERT!.*does not exist"; then jsetp "$prof" boot_evidence "initramfs-shell-root-missing"; jsetp "$prof" boot_ok "0"; return 1; fi
     if serial_has "CB3100_READY"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "serial:CB3100_READY"; break; fi
     if ssh_up; then T_READY=$(now_s); jsetp "$prof" boot_evidence "ssh-up"; break; fi
     if serial_has "tab-universal login:"; then T_READY=$(now_s); jsetp "$prof" boot_evidence "serial:getty-login"; break; fi
