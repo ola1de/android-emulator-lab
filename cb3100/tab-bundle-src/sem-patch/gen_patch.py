@@ -133,6 +133,11 @@ OVERRIDES = {
     return-void"""),
     "Landroid/graphics/Bitmap;->semGetTag()Ljava/lang/Object;": (1, """    iget-object v0, p0, Landroid/graphics/Bitmap;->semTag:Ljava/lang/Object;
     return-object v0"""),
+    # Calculator FATAL run 51210629334: Kotlin NPE
+    # semGetFontPathOfCurrentFontStyle(...) must not be null.
+    # No Samsung font stack here; AOSP Roboto is the honest fallback.
+    "Landroid/graphics/Typeface;->semGetFontPathOfCurrentFontStyle(Landroid/content/Context;I)Ljava/lang/String;": (1, """    const-string v0, "/system/fonts/Roboto-Regular.ttf"
+    return-object v0"""),
     "Landroid/graphics/Typeface;->semIsDefaultFontStyle()Z": (1, """    const/4 v0, 0x1
     return v0"""),
     "Landroid/hardware/display/DisplayManager;->semGetWifiDisplayStatus()Landroid/hardware/display/SemWifiDisplayStatus;": (1, """    new-instance v0, Landroid/hardware/display/SemWifiDisplayStatus;
