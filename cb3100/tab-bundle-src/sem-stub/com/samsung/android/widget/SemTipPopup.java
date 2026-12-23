@@ -3,6 +3,11 @@ package com.samsung.android.widget;
  * Calculator FATAL run 51259219576 (NCDFE showSmartTipPopup).
  * Inert popup; constructors cover common Samsung signatures. */
 public class SemTipPopup {
+    public interface OnStateChangeListener {
+        default void onStateChanged(boolean showing) {}
+        default void onShow() {}
+        default void onDismiss() {}
+    }
     public SemTipPopup(android.content.Context context) {}
     public SemTipPopup(android.view.View anchor) {}
     public SemTipPopup(android.view.View anchor, boolean showArrow) {}
@@ -21,4 +26,5 @@ public class SemTipPopup {
     public boolean isShowing() { return false; }
     public void setOutsideTouchEnabled(boolean enabled) {}
     public void setOnStateChangeListener(Object listener) {}
+    public void setOnStateChangeListener(OnStateChangeListener listener) {}
 }
