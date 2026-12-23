@@ -119,6 +119,18 @@ PYEOF
             fi
         done
         if [ "$installed" = "0" ]; then
+            # Waydroid-form installs can sit in pending-install
+            # (INSTALL_FAILED_DUPLICATE_PACKAGE on pm direct,
+            # run 51191046086 reminder/voicenote): wait + recheck.
+            W=0
+            while [ "$W" -lt 60 ]; do
+                if ws pm list packages 2>/dev/null | grep -qx "package:$pkg"; then
+                    echo "INSTALL OK $pkg (pending install completed, pm-verified)"; installed=1; break
+                fi
+                sleep 10; W=$((W + 10))
+            done
+        fi
+        if [ "$installed" = "0" ]; then
             # Direct pm: container /data = s26 user waydroid data
             # (~/.local/share/waydroid/data), NOT /var/lib/waydroid/data
             # (Unable to open file, run 51165197123).
