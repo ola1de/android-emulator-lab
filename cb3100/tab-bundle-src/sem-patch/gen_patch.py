@@ -241,6 +241,9 @@ EXTRA_FIELDS = {
         ".field public semDisplayDeviceType:I",
         ".field public semButtonShapeEnabled:I",
         ".field public semMobileKeyboardCovered:I",
+        # Launcher FATAL run 51340176380: reflective
+        # Configuration.windowConfiguration absent in A16 ATV.
+        ".field public windowConfiguration:Landroid/app/WindowConfiguration;",
     ],
     "Landroid/app/Notification;": [
         ".field public semFlags:I",
