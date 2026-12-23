@@ -122,7 +122,7 @@ jobs:
           # DisplayManagerGlobal.getRealDisplay fallback (launcher
           # FATAL run 51210629334), not the AOSP throw.
           FOUND2=0
-          for d in classes*.dex; do
+          for d in /tmp/verify/classes*.dex; do d=$(basename "$d");
             f="/tmp/verify/$d.smali/android/app/ContextImpl.smali"
             if [ -f "$f" ]; then grep -A12 'getDisplay()Landroid/view/Display;' "$f" | head -16; grep -q 'DisplayManagerGlobal;->getRealDisplay' "$f" && FOUND2=1; fi
           done
