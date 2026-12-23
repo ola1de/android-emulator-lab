@@ -118,6 +118,16 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           [ "$FOUND" = "1" ] || { echo "VERIFY FAIL: DeviceStateManager <init>()V definition absent from framework-patched.jar"; exit 1; }
           echo "VERIFY OK: DeviceStateManager <init>()V definition present in framework-patched.jar"
+          # Iter15 verify: ContextImpl.getDisplay must contain the
+          # DisplayManagerGlobal.getRealDisplay fallback (launcher
+          # FATAL run 51210629334), not the AOSP throw.
+          FOUND2=0
+          for d in classes*.dex; do
+            f="/tmp/verify/$d.smali/android/app/ContextImpl.smali"
+            if [ -f "$f" ]; then grep -A12 'getDisplay()Landroid/view/Display;' "$f" | head -16; grep -q 'DisplayManagerGlobal;->getRealDisplay' "$f" && FOUND2=1; fi
+          done
+          [ "$FOUND2" = "1" ] || { echo "VERIFY FAIL: ContextImpl getDisplay fallback absent"; exit 1; }
+          echo "VERIFY OK: ContextImpl getDisplay default-display fallback present"
           echo "framework-patched.jar OK (sem methods + stub dex, source sha pinned)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
