@@ -283,6 +283,22 @@ EXTRA_FIELDS = {
 
 
 EXTRA_METHODS = {
+    # Launcher FATAL run 51389130150: reflective
+    # WindowConfiguration.getBounds absent in A16 ATV.
+    "Landroid/app/WindowConfiguration;": [
+        ".method public getBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+        ".method public getMaxBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+    ],
     # Calendar FATAL run 51259219576: Settings$System.semGetIntForUser
     # missing (not in sem-surface harvest). Delegate to AOSP hidden
     # getIntForUser with same signature shape.
