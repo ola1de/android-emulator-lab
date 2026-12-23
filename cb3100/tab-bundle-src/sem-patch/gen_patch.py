@@ -235,30 +235,6 @@ EXTRA_FIELDS = {
     # whitelist fix): AppWidgetProviderInfo.semConfigure field.
     "Landroid/appwidget/AppWidgetProviderInfo;": [
         ".field public semConfigure:Landroid/content/ComponentName;",
-        ".method public getAppBounds()Landroid/graphics/Rect;\n"
-        "    .locals 1\n"
-        "    new-instance v0, Landroid/graphics/Rect;\n"
-        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
-        "    return-object v0\n"
-        ".end method",
-        ".method public getMaxAppBounds()Landroid/graphics/Rect;\n"
-        "    .locals 1\n"
-        "    new-instance v0, Landroid/graphics/Rect;\n"
-        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
-        "    return-object v0\n"
-        ".end method",
-        ".method public setAppBounds(Landroid/graphics/Rect;)V\n"
-        "    .locals 0\n"
-        "    return-void\n"
-        ".end method",
-        ".method public setMaxBounds(Landroid/graphics/Rect;)V\n"
-        "    .locals 0\n"
-        "    return-void\n"
-        ".end method",
-        ".method public setBounds(Landroid/graphics/Rect;)V\n"
-        "    .locals 0\n"
-        "    return-void\n"
-        ".end method",
     ],
     "Landroid/content/res/Configuration;": [
         ".field public semDesktopModeEnabled:I",
@@ -321,6 +297,83 @@ EXTRA_METHODS = {
         "    new-instance v0, Landroid/graphics/Rect;\n"
         "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
         "    return-object v0\n"
+        ".end method",
+        # Iter21 BUG: these were added under EXTRA_FIELDS
+        # AppWidgetProviderInfo, never landed on WindowConfiguration.
+        # Iter22: correct class; existing blacklist definitions get
+        # promoted to whitelist by patch_framework dedup logic.
+        ".method public getAppBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+        ".method public getMaxAppBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+        ".method public setAppBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setMaxAppBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setMaxBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public getWindowingMode()I\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method",
+        ".method public getDisplayWindowingMode()I\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method",
+        ".method public getActivityType()I\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method",
+        ".method public setWindowingMode(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setDisplayWindowingMode(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setActivityType(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public isAlwaysOnTop()Z\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public setAlwaysOnTop(Z)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public getRotation()I\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public setRotation(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
         ".end method",
     ],
     # Calendar FATAL run 51259219576: Settings$System.semGetIntForUser
@@ -390,6 +443,8 @@ def main():
             cls, name, typ = m.groups()
             fields.setdefault(cls, set()).add(f".field public {name}:{typ}")
     for cls, fl in EXTRA_FIELDS.items():
+        for f in fl:
+            assert f.startswith(".field "), f"EXTRA_FIELDS non-field in {cls}: {f[:60]}"
         fields.setdefault(cls, set()).update(fl)
 
     spec = {}
