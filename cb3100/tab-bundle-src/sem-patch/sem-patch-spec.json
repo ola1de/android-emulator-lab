@@ -80,6 +80,29 @@
    ".method public semRestoreBackupWallpaper(I)Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method"
   ]
  },
+ "Landroid/app/WindowConfiguration;": {
+  "fields": [],
+  "methods": [
+   ".method public getBounds()Landroid/graphics/Rect;\n    .locals 1\n    new-instance v0, Landroid/graphics/Rect;\n    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n    return-object v0\n.end method",
+   ".method public getMaxBounds()Landroid/graphics/Rect;\n    .locals 1\n    new-instance v0, Landroid/graphics/Rect;\n    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n    return-object v0\n.end method",
+   ".method public getAppBounds()Landroid/graphics/Rect;\n    .locals 1\n    new-instance v0, Landroid/graphics/Rect;\n    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n    return-object v0\n.end method",
+   ".method public getMaxAppBounds()Landroid/graphics/Rect;\n    .locals 1\n    new-instance v0, Landroid/graphics/Rect;\n    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n    return-object v0\n.end method",
+   ".method public setAppBounds(Landroid/graphics/Rect;)V\n    .locals 0\n    return-void\n.end method",
+   ".method public setMaxAppBounds(Landroid/graphics/Rect;)V\n    .locals 0\n    return-void\n.end method",
+   ".method public setBounds(Landroid/graphics/Rect;)V\n    .locals 0\n    return-void\n.end method",
+   ".method public setMaxBounds(Landroid/graphics/Rect;)V\n    .locals 0\n    return-void\n.end method",
+   ".method public getWindowingMode()I\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method",
+   ".method public getDisplayWindowingMode()I\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method",
+   ".method public getActivityType()I\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method",
+   ".method public setWindowingMode(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public setDisplayWindowingMode(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public setActivityType(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public isAlwaysOnTop()Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+   ".method public setAlwaysOnTop(Z)V\n    .locals 0\n    return-void\n.end method",
+   ".method public getRotation()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+   ".method public setRotation(I)V\n    .locals 0\n    return-void\n.end method"
+  ]
+ },
  "Landroid/app/admin/DevicePolicyManager;": {
   "fields": [],
   "methods": [
@@ -193,7 +216,8 @@
    ".field public semButtonShapeEnabled:I",
    ".field public semDesktopModeEnabled:I",
    ".field public semDisplayDeviceType:I",
-   ".field public semMobileKeyboardCovered:I"
+   ".field public semMobileKeyboardCovered:I",
+   ".field public windowConfiguration:Landroid/app/WindowConfiguration;"
   ],
   "methods": [
    ".method public semIsPopOver()Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method"
@@ -226,7 +250,7 @@
  "Landroid/graphics/Typeface;": {
   "fields": [],
   "methods": [
-   ".method public static semGetFontPathOfCurrentFontStyle(Landroid/content/Context;I)Ljava/lang/String;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+   ".method public static semGetFontPathOfCurrentFontStyle(Landroid/content/Context;I)Ljava/lang/String;\n    .locals 1\n    const-string v0, \"/system/fonts/Roboto-Regular.ttf\"\n    return-object v0\n.end method",
    ".method public static semIsDefaultFontStyle()Z\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method"
   ]
  },
@@ -469,6 +493,13 @@
   "methods": [
    ".method public semGetPath()Ljava/lang/String;\n    .locals 1\n    invoke-virtual {p0}, Landroid/os/storage/StorageVolume;->getDirectory()Ljava/io/File;\n    move-result-object v0\n    if-eqz v0, :sem_null\n    invoke-virtual {v0}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;\n    move-result-object v0\n    return-object v0\n    :sem_null\n    const-string v0, \"\"\n    return-object v0\n.end method",
    ".method public semGetSubSystem()Ljava/lang/String;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method"
+  ]
+ },
+ "Landroid/provider/Settings$System;": {
+  "fields": [],
+  "methods": [
+   ".method public static semGetIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I\n    .locals 1\n    invoke-static {p0, p1, p2, p3}, Landroid/provider/Settings$System;->getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I\n    move-result v0\n    return v0\n.end method",
+   ".method public static semGetStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;\n    .locals 1\n    invoke-static {p0, p1, p2}, Landroid/provider/Settings$System;->getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;\n    move-result-object v0\n    return-object v0\n.end method"
   ]
  },
  "Landroid/service/quicksettings/TileService;": {
