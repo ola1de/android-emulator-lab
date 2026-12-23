@@ -1717,7 +1717,7 @@ run_migration() {
   if ! boot_edition tab_open MO A "$ENTRY_KIOSK" "$PERSIST_MIG" none; then
     jset migration mo_boot "0"; stop_qemu MO; return 1
   fi
-  wait_android MO || true
+  wait_android MO 1500 || true
   write_markers MO "$MIG_TOKEN" ""
   ensure_shared_mounted
   ssh_sudo "sh -c 'echo $MIG_TOKEN > /mnt/tab-shared/shared-keep.txt'" >/dev/null 2>&1 || ssh_guest "echo $MIG_TOKEN > /mnt/tab-shared/shared-keep.txt" || true
@@ -1806,7 +1806,7 @@ run_migration() {
   jset migration mig_passphrase_used "$([ "$mig_pass" = "lab-test-only" ] && echo lab-test-only || echo workflow-input)"
   # MP: Private unlock boot — markers present, shared keep-file preserved
   if boot_edition tab_private MP A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
-    wait_android MP || true
+    wait_android MP 1500 || true
     check_markers MP "$MIG_TOKEN" present
     local mp_ok; mp_ok=$(vget "d['profiles'].get('MP',{}).get('markers_ok','0')")
     jset migration markers_present_after "$mp_ok"
@@ -1830,7 +1830,7 @@ run_migration() {
   rm -f "$SHARED_IMG"; make_shared_disk
   jset migration shared_recreated_uuid "$(shared_uuid)"
   if boot_edition tab_private MP2 A "$ENTRY_KIOSK" "$PERSIST_MIG" correct "$mig_pass"; then
-    wait_android MP2 || true
+    wait_android MP2 900 || true
     check_markers MP2 "$MIG_TOKEN" present
     ensure_shared_mounted
     local keep2; keep2=$(ssh_guest 'cat /mnt/tab-shared/shared-keep.txt 2>/dev/null; ls /mnt/tab-shared 2>/dev/null' | tr -d '\r')
@@ -1922,6 +1922,11 @@ stop_qemu_hard() { # for boots with no Linux to power off (Windows stub)
   local prof="$1"
   monitor_cmd "quit"; sleep 3
   kill -9 "$QEMU_PID" 2>/dev/null || true
+  # Wait for the process (and its hostfwd ports 2222/5555) to die:
+  # IP0 failed to start in 51183443816 ("Could not set up host
+  # forwarding rule tcp::5555") right after ID2 hard quit.
+  for i in $(seq 1 20); do kill -0 "$QEMU_PID" 2>/dev/null || break; sleep 1; done
+  sleep 2
   log "[$prof] QEMU stopped (hard quit)"
   SSH_USER_USED=""; SSH_PASS_USED=""; ADB_TARGET=""; GUEST_ADB_SERIAL=""
   adb disconnect >/dev/null 2>&1 || true
@@ -2052,7 +2057,8 @@ boot_installed() { # $1 prof $2 target_img $3 entry $4 unlock(none|correct|wrong
 }
 
 host_check_installed() { # $1 img $2 prof — host-side layout/config evidence
-  local img="$1" prof="$2" out="$LOGS/install-$prof-hostcheck.txt" loop="" rootp="" espp="" p lbl
+  local img="$1" prof="$2" loop="" rootp="" espp="" p lbl
+  local out="$LOGS/install-$prof-hostcheck.txt"
   {
     echo "== sgdisk -p =="; sgdisk -p "$img" 2>&1
     echo "== image blkid =="; blkid "$img" 2>&1
@@ -2115,7 +2121,11 @@ run_install_ir() {
   run_tab_install install-refusal-confirm.txt 120 "--lab --disk /dev/$tdev --mode replace --edition open --confirm wrongname --confirm-mode replace --confirm-install INSTALL"
   if [ "$INSTALL_RC" != "0" ] && grep -q REFUSED "$LOGS/install-refusal-confirm.txt"; then jset install refusal_wrong_confirm "1"; else jset install refusal_wrong_confirm "0 rc=$INSTALL_RC"; r_ok=0; fi
   local pdev
-  pdev=$(ssh_guest 'blkid -t LABEL=tabopen -o device' 2>/dev/null | tr -d '\r' | head -1); pdev=$(basename "$pdev")
+  # Removable candidate: any RM=1 disk that is neither boot nor
+  # target (shared disk in install boots; persistence disk is not
+  # created in install-only matrix, so LABEL=tabopen finds nothing
+  # — refusal_removable unproven in 51183443816).
+  pdev=$(ssh_guest lsblk -dno NAME,TYPE,RM 2>/dev/null | awk -v b="$bdev" -v t="$tdev" '$2 == "disk" && $3 == "1" && $1 != b && $1 != t { print $1; exit }' | tr -d '\r')
   if [ -n "$pdev" ] && [ "$pdev" != "$tdev" ]; then
     run_tab_install install-refusal-removable.txt 120 "--lab --disk /dev/$pdev --mode replace --edition open --confirm $pdev --confirm-mode replace --confirm-install INSTALL"
     if [ "$INSTALL_RC" != "0" ] && grep -q REFUSED "$LOGS/install-refusal-removable.txt"; then jset install refusal_removable "1"; else jset install refusal_removable "0 rc=$INSTALL_RC"; r_ok=0; fi
