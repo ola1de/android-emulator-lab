@@ -94,3 +94,21 @@ only from runs named here. Nothing below is claimed beyond its run.
   images (open-ab/private-ab/migration/install); user ISO NOT
   prepared — core UI/home/install proofs do not pass. Do not
   deliver ISO yet.
+
+## Split matrices + install (images 51165197123) / iter13-14
+- private-ab 51183396616: wrong_pass_x2=1, persistence_reboot=1,
+  second-PC profile_b=1. open-ab 51183372896:
+  persistence_reboot=1, profile_b=1, dex=works.
+  migration 51183421375 FAILED, no artifacts — migration,
+  no-persist, safe/fallback UNPROVEN.
+- install 51183443816: refusal boot-disk/wrong-confirm proven,
+  refusal_removable unproven, marker survival proven, dualboot
+  NTFS/bootmgr untouched + stub chainload proven;
+  dualboot_windows_entry=0, installed home unproven,
+  installed Private unlock unproven.
+- iter13 lab 51191046086 / iter14 lab 51210629334: U installs
+  largely fixed (7/8 OA, pending-wait; PA install-fail 3),
+  launcher FATAL chain advanced to ContextImpl.getDisplay.
+  ui_connect=0 both every run; Samsung home visually unproven
+  (4078B blank screencaps inspected). User ISO NOT prepared/
+  delivered — USB-first delivery blocked on UI/home proof.
