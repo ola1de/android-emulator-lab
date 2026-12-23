@@ -235,6 +235,30 @@ EXTRA_FIELDS = {
     # whitelist fix): AppWidgetProviderInfo.semConfigure field.
     "Landroid/appwidget/AppWidgetProviderInfo;": [
         ".field public semConfigure:Landroid/content/ComponentName;",
+        ".method public getAppBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+        ".method public getMaxAppBounds()Landroid/graphics/Rect;\n"
+        "    .locals 1\n"
+        "    new-instance v0, Landroid/graphics/Rect;\n"
+        "    invoke-direct {v0}, Landroid/graphics/Rect;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+        ".method public setAppBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setMaxBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        ".method public setBounds(Landroid/graphics/Rect;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
     ],
     "Landroid/content/res/Configuration;": [
         ".field public semDesktopModeEnabled:I",
