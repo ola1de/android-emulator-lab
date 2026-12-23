@@ -16,6 +16,7 @@ public class SemTipPopup {
     public void setTargetPosition(int x, int y) {}
     public void setTargetPosition(android.view.View anchor, int x, int y) {}
     public void show() {}
+    public void show(int mode) {}
     public void setMessage(CharSequence message) {}
     public void setMessage(int resId) {}
     public void setExpandedMessage(CharSequence message) {}
