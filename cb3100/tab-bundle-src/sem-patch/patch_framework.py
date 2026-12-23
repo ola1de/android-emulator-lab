@@ -30,7 +30,8 @@ MARKERS = [b"semGetMyUserId", b"semIsResumed", b"semGetCurrentUser",
            b"SemEventDelegationManager", b"semclipboard",
            b"semeventdelegator", b"SEM_ALL", b"SEM_OWNER",
            b"semAddAudioTag", b"desktopmode", b"SemDesktopModeManager",
-           b"SemWindowManager", b"SemEnterpriseDeviceManager", b"TYPE_TOUCH"]
+           b"SemWindowManager", b"SemEnterpriseDeviceManager", b"TYPE_TOUCH",
+           b"getRealDisplay"]
 
 
 def run(cmd):
@@ -251,6 +252,62 @@ def patch_userhandle_sem_all(smali_dir):
     return True
 
 
+def patch_context_impl_get_display(smali_dir):
+    """ContextImpl.getDisplay() fallback to the default display.
+
+    Launcher FATAL run 51210629334: EdgeWindowContextModule calls
+    createWindowContext() on a non-visual (application) context;
+    AOSP getDisplay() throws UnsupportedOperationException for such
+    contexts, killing com.sec.android.app.launcher repeatedly.
+    Samsung's framework evidently returns a display here. This is a
+    single-display kiosk, so: return mDisplay when the context is
+    visual (original semantics preserved), else the real default
+    display (id 0) via DisplayManagerGlobal instead of throwing.
+    Returns True when the method was replaced in this dex.
+    """
+    f = smali_dir / class_path("Landroid/app/ContextImpl;")
+    if not f.is_file():
+        return False
+    text = f.read_text()
+    lines = text.splitlines()
+    start = end = None
+    for i, ln in enumerate(lines):
+        if ln.startswith(".method ") and ln.rstrip().endswith(
+                "getDisplay()Landroid/view/Display;"):
+            start = i
+        elif start is not None and ln.strip() == ".end method":
+            end = i
+            break
+    if start is None or end is None:
+        print("ContextImpl getDisplay method not found")
+        return False
+    has_mdisplay = any(
+        ln.strip().startswith(".field ")
+        and ln.strip().endswith("mDisplay:Landroid/view/Display;")
+        for ln in lines)
+    body = [lines[start], "    .locals 2"]
+    if has_mdisplay:
+        body += [
+            "    iget-object v0, p0, Landroid/app/ContextImpl;->mDisplay:Landroid/view/Display;",
+            "    if-eqz v0, :sem_default_display",
+            "    return-object v0",
+            "    :sem_default_display",
+        ]
+    body += [
+        "    invoke-static {}, Landroid/hardware/display/DisplayManagerGlobal;->getInstance()Landroid/hardware/display/DisplayManagerGlobal;",
+        "    move-result-object v0",
+        "    const/4 v1, 0x0",
+        "    invoke-virtual {v0, v1}, Landroid/hardware/display/DisplayManagerGlobal;->getRealDisplay(I)Landroid/view/Display;",
+        "    move-result-object v0",
+        "    return-object v0",
+        ".end method",
+    ]
+    lines[start:end + 1] = body
+    f.write_text("\n".join(lines) + "\n")
+    print(f"ContextImpl getDisplay replaced (mDisplay field present={has_mdisplay})")
+    return True
+
+
 def main():
     fw_jar, stub_jar, out_jar, cp_dir = sys.argv[1:5]
     spec = json.loads(SPEC.read_text())
@@ -269,6 +326,7 @@ def main():
     patched = {}
     found = set()
     context_patched = False
+    get_display_patched = False
     userhandle_sem_all_patched = False
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -356,6 +414,10 @@ def main():
                 changed = True
                 context_patched = True
                 print(f"{info.filename}: ContextImpl getSystemService Samsung-service checks prepended")
+            if patch_context_impl_get_display(smali_dir):
+                changed = True
+                get_display_patched = True
+                print(f"{info.filename}: ContextImpl getDisplay default-display fallback applied")
             if patch_userhandle_sem_all(smali_dir):
                 changed = True
                 userhandle_sem_all_patched = True
@@ -380,6 +442,9 @@ def main():
     if not context_patched:
         raise SystemExit("ContextImpl getSystemService patch not applied "
                          "(class or methods not found in framework.jar)")
+    if not get_display_patched:
+        raise SystemExit("ContextImpl getDisplay patch not applied "
+                         "(method not found in framework.jar)")
     if not userhandle_sem_all_patched:
         raise SystemExit("UserHandle SEM_ALL patch not applied "
                          "(field or <clinit> ALL anchor not found)")
