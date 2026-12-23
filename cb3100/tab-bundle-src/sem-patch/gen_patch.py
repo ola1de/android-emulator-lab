@@ -279,6 +279,14 @@ EXTRA_METHODS = {
     # constructs DeviceStateManager() directly (Samsung framework
     # has a public no-arg ctor; AOSP only Context ctor). Fields stay
     # null; wrapper calls may degrade, iterate on next FATAL.
+    # Launcher FATAL run 51191046086: FoldStateListener ctor.
+    "Landroid/hardware/devicestate/DeviceStateManager$FoldStateListener;": [
+        ".method public constructor <init>(Landroid/content/Context;Ljava/util/function/Consumer;)V\n"
+        "    .locals 1\n"
+        "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+        "    return-void\n"
+        ".end method",
+    ],
     "Landroid/hardware/devicestate/DeviceStateManager;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
