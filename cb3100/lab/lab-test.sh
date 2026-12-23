@@ -421,9 +421,9 @@ adb_logcat() {
 }
 adb_install() { # $1 runner-side apk path
   if [ "$ADB_TARGET" = "wshell" ]; then
-    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && timeout 300 ssh_sudo "waydroid app install /tmp/cb3100-install.apk"
+    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && ssh_sudo "timeout 300 sudo -n -u s26 waydroid app install /tmp/cb3100-install.apk"
   elif [ "$ADB_TARGET" = "guest" ]; then
-    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && timeout 300 ssh_sudo "adb -s $GUEST_ADB_SERIAL install -r -g /tmp/cb3100-install.apk"
+    ssh_guest "cat > /tmp/cb3100-install.apk" < "$1" && ssh_sudo "timeout 300 adb -s $GUEST_ADB_SERIAL install -r -g /tmp/cb3100-install.apk"
   else timeout 300 adb -s "$ADB_TARGET" install -r -g "$1"; fi
 }
 adb_screencap() {
@@ -1244,7 +1244,7 @@ install_app() { # pkg apk -> echoes method
   local pkg="$1" apk="$2"
   if ssh_up; then
     if sshpass -p "$SSH_PASS_USED" scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -P "$SSH_PORT" "$apk" "$SSH_USER_USED@127.0.0.1:/tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
-      if timeout 180 sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" "sudo -n waydroid app install /tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
+      if timeout 180 sshpass -p "$SSH_PASS_USED" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$SSH_USER_USED@127.0.0.1" "sudo -n -u s26 waydroid app install /tmp/$pkg.apk" >>"$MAIN_LOG" 2>&1; then
         adb_shell pm path "$pkg" | grep -q package: && { echo "waydroid-app-install"; return 0; }
       fi
       log "  waydroid app install did not land $pkg; adb fallback"
@@ -1315,10 +1315,14 @@ run_apps() { # $1 profile $2 mode(full|spot) — verdict taxonomy unchanged from
     local num; num=$(printf %02d "$idx"); idx=$((idx+1))
     log "[$prof/$CURRENT_EDITION] APP $pkg"
     local verdict="" method="none" detail="" launch_s=""
-    local pre=0; adb_shell pm path "$pkg" | grep -q package: && pre=1
-    # Provision U installs did not answer pm path in run 50954093477
-    # (apk-missing for installed apps); pm list is the fallback.
-    if [ "$pre" = "0" ]; then adb_shell pm list packages -a | tr -d '\r' | grep -qx "package:$pkg" && pre=1; fi
+    local pre=0 try
+    # pm path can time out under a slow matrix (run 51259219576:
+    # 18 install-fail for installed P/S apps). Retry before judging.
+    for try in 1 2 3; do
+      adb_shell pm path "$pkg" | grep -q package: && { pre=1; break; }
+      adb_shell pm list packages -a | tr -d '\r' | grep -qx "package:$pkg" && { pre=1; break; }
+      sleep 5
+    done
     local apk=""; apk=$(apk_for_pkg "$pkg")
     if [ "$pre" = "1" ]; then method="preinstalled-or-persisted"
     elif [ -n "$apk" ]; then
