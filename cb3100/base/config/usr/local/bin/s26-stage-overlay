@@ -641,6 +641,30 @@ def stage_vendor_props(overlay, vendor_img, explicit, check):
         if not check:
             atomic_write_bytes(overlay / "vendor" / "build.prop",
                                ("\n".join(out) + "\n").encode())
+            # Iter23 UI route: overlay cfg/vendor/system/prop.default
+            # all left getprop gralloc=minigbm (51474135230). Vendor.img
+            # is ext4; patch its /build.prop IN PLACE via debugfs -w.
+            # At build time img is the chroot copy that gets baked; at
+            # runtime /etc/waydroid-extra is read-only so this skips
+            # (baked value stands). Verify by re-cat.
+            try:
+                import os as _os, subprocess as _sp, tempfile as _tf
+                if _os.access(img, _os.W_OK) and shutil.which("debugfs"):
+                    with _tf.NamedTemporaryFile("w", delete=False) as _f:
+                        _f.write("\n".join(out) + "\n"); _tmp = _f.name
+                    for _cmd in (f"rm /build.prop", f"write {_tmp} /build.prop"):
+                        _r = _sp.run(["debugfs", "-w", "-R", _cmd, str(img)],
+                                     capture_output=True, text=True, timeout=120)
+                        diag.append(f"vendor img patch: debugfs {_cmd.split()[0]} rc={_r.returncode} {(_r.stderr or '').strip()[:160]}")
+                    _r = _sp.run(["debugfs", "-R", "cat /build.prop", str(img)],
+                                 capture_output=True, text=True, timeout=120)
+                    _ok = f"ro.hardware.gralloc={gralloc}" in (_r.stdout or "")
+                    diag.append(f"vendor img patch: verify gralloc={gralloc} in vendor.img/build.prop: {_ok}")
+                    _os.unlink(_tmp)
+                else:
+                    diag.append(f"vendor img patch: skipped (writable={_os.access(img, _os.W_OK)} debugfs={bool(shutil.which('debugfs'))})")
+            except Exception as _e:
+                diag.append(f"vendor img patch: failed {_e}")
         staged.append(f"vendor/build.prop gralloc={gralloc} egl=mesa (mode={mode})")
         return staged, errors, diag
     finally:
