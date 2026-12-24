@@ -415,6 +415,25 @@ EXTRA_METHODS = {
         "    return-void\n"
         ".end method",
     ],
+    # Launcher FATAL iter23 lab 51496689217: QuickStepContract calls
+    # ScreenDecorationsUtils.supportsRoundedCornersOnWindows(Resources).
+    "Lcom/android/internal/policy/ScreenDecorationsUtils;": [
+        ".method public static supportsRoundedCornersOnWindows(Landroid/content/res/Resources;)Z\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public static getWindowCornerRadius(Landroid/content/res/Resources;)F\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public static getWindowCornerPadding(Landroid/content/res/Resources;)F\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+    ],
     "Landroid/hardware/devicestate/DeviceStateManager;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
