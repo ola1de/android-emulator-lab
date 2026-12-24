@@ -433,6 +433,22 @@ EXTRA_METHODS = {
         "    const/4 v0, 0x0\n"
         "    return v0\n"
         ".end method",
+        # Iter24 lab 51523438873: Context overloads (QuickStepContract).
+        ".method public static supportsRoundedCornersOnWindows(Landroid/content/Context;)Z\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public static getWindowCornerRadius(Landroid/content/Context;)F\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
+        ".method public static getWindowCornerPadding(Landroid/content/Context;)F\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method",
     ],
     "Landroid/hardware/devicestate/DeviceStateManager;": [
         ".method public constructor <init>()V\n"
