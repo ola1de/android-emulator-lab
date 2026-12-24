@@ -145,6 +145,13 @@ jobs:
           done
           [ "$FOUND4" = "1" ] || { echo "VERIFY FAIL: BackProgressAnimator <init>()V public absent"; exit 1; }
           echo "VERIFY OK: BackProgressAnimator <init>()V public present"
+          FOUND5=0
+          for d in /tmp/verify/classes*.dex; do d=$(basename "$d");
+            f="/tmp/verify/$d.smali/com/android/internal/policy/ScreenDecorationsUtils.smali"
+            if [ -f "$f" ]; then grep -E '^\.method.*supportsRoundedCornersOnWindows' "$f"; grep -Eq '^\.method public static (whitelist )?supportsRoundedCornersOnWindows\(Landroid/content/res/Resources;\)Z' "$f" && FOUND5=1; fi
+          done
+          [ "$FOUND5" = "1" ] || { echo "VERIFY FAIL: ScreenDecorationsUtils supportsRoundedCornersOnWindows absent"; exit 1; }
+          echo "VERIFY OK: ScreenDecorationsUtils supportsRoundedCornersOnWindows present"
           echo "framework-patched.jar OK (sem methods + stub dex, source sha pinned)"
       - name: Download tab-apks artifact
         uses: actions/download-artifact@v4
