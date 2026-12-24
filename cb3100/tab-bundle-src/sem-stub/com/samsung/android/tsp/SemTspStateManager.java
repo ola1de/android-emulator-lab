@@ -2,6 +2,8 @@ package com.samsung.android.tsp;
 
 import android.content.Context;
 import android.graphics.Rect;
+import android.os.Bundle;
+import android.view.View;
 
 /** Stub: launcher FATAL iter25 lab 51552183053 (onAttachedToWindow ->
  *  TspStateManagerWrapper.setDeadZone). Touchscreen-panel dead-zone
@@ -24,4 +26,8 @@ public class SemTspStateManager {
     public boolean setTspState(int state) { return false; }
     public int getTspState() { return 0; }
     public boolean isSupported() { return false; }
+    // Iter26 lab 51579020899: exact static signature from FATAL.
+    public static void setDeadZone(View view, Bundle bundle) {}
+    public static void setDeadZone(View view, Bundle bundle, int mode) {}
+    public static void clearDeadZone(View view) {}
 }
