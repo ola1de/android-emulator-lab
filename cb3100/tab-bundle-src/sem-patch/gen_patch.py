@@ -408,6 +408,11 @@ EXTRA_METHODS = {
     # Launcher FATAL iter22 lab 51469875745: PredictiveBackAnimationController
     # constructs BackProgressAnimator() directly; A16 ATV has no public
     # no-arg ctor. Existing non-public def promotes via patch_framework.
+    # Launcher FATAL iter28 lab 51635565685: ScTransactionCompat.
+    "Landroid/view/SurfaceControl$Transaction;": [
+        ".method public static getDefaultApplyToken()Landroid/os/IBinder;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+        ".method public setApplyToken(Landroid/os/IBinder;)Landroid/view/SurfaceControl$Transaction;\n    .locals 0\n    return-object p0\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
