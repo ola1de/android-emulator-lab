@@ -414,6 +414,14 @@ EXTRA_METHODS = {
         "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
         "    return-void\n"
         ".end method",
+        # Iter27 lab 51607912133 FATAL reset()V; broad no-op surface.
+        ".method public reset()V\n    .locals 0\n    return-void\n.end method",
+        ".method public startBackProgress(Landroid/window/BackEvent;)V\n    .locals 0\n    return-void\n.end method",
+        ".method public updateBackProgress(Landroid/window/BackEvent;)V\n    .locals 0\n    return-void\n.end method",
+        ".method public onBackCancelled()V\n    .locals 0\n    return-void\n.end method",
+        ".method public onBackInvoked()V\n    .locals 0\n    return-void\n.end method",
+        ".method public cancelBack()V\n    .locals 0\n    return-void\n.end method",
+        ".method public finishBack()V\n    .locals 0\n    return-void\n.end method",
     ],
     # Launcher FATAL iter23 lab 51496689217: QuickStepContract calls
     # ScreenDecorationsUtils.supportsRoundedCornersOnWindows(Resources).
