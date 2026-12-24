@@ -405,6 +405,16 @@ EXTRA_METHODS = {
         "    return-void\n"
         ".end method",
     ],
+    # Launcher FATAL iter22 lab 51469875745: PredictiveBackAnimationController
+    # constructs BackProgressAnimator() directly; A16 ATV has no public
+    # no-arg ctor. Existing non-public def promotes via patch_framework.
+    "Landroid/window/BackProgressAnimator;": [
+        ".method public constructor <init>()V\n"
+        "    .locals 0\n"
+        "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+        "    return-void\n"
+        ".end method",
+    ],
     "Landroid/hardware/devicestate/DeviceStateManager;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
