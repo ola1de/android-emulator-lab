@@ -412,6 +412,7 @@ EXTRA_METHODS = {
     "Landroid/view/SurfaceControl$Transaction;": [
         ".method public static getDefaultApplyToken()Landroid/os/IBinder;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
         ".method public setApplyToken(Landroid/os/IBinder;)Landroid/view/SurfaceControl$Transaction;\n    .locals 0\n    return-object p0\n.end method",
+        ".method public static setDefaultApplyToken(Landroid/os/IBinder;)V\n    .locals 0\n    return-void\n.end method",
     ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
