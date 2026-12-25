@@ -231,6 +231,16 @@ OVERRIDES = {
 }
 
 EXTRA_FIELDS = {
+    "Landroid/window/TransitionFilter$Requirement;": [
+        ".field public mActivityType:I",
+        ".field public mWindowingMode:I",
+        ".field public mType:I",
+        ".field public mFlags:I",
+        ".field public mNotFlags:I",
+        ".field public mMustBeTop:Z",
+        ".field public mMustBeTask:Z",
+        ".field public mMustHaveLeash:Z",
+    ],
     # Launcher FATAL iter32 lab 51725421506: TransitionFilter fields.
     "Landroid/window/TransitionFilter;": [
         ".field public mFlags:I",
@@ -429,6 +439,10 @@ EXTRA_METHODS = {
     ],
     # Launcher FATAL iter31 lab 51704776385: ShellTransitionManager.
     "Landroid/window/TransitionFilter;": [
+        ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method",
+    ],
+    # Launcher FATAL iter33 lab 51748397964: TransitionFilter$Requirement.
+    "Landroid/window/TransitionFilter$Requirement;": [
         ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method",
     ],
     "Landroid/window/BackProgressAnimator;": [
