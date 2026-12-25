@@ -789,11 +789,15 @@
  "Landroid/window/TransitionFilter$Requirement;": {
   "fields": [
    ".field public mActivityType:I",
+   ".field public mComponentName:Landroid/content/ComponentName;",
    ".field public mFlags:I",
    ".field public mMustBeTask:Z",
    ".field public mMustBeTop:Z",
    ".field public mMustHaveLeash:Z",
    ".field public mNotFlags:I",
+   ".field public mPackageName:Ljava/lang/String;",
+   ".field public mTopActivity:Landroid/content/ComponentName;",
+   ".field public mTopActivityName:Ljava/lang/String;",
    ".field public mType:I",
    ".field public mWindowingMode:I"
   ],
