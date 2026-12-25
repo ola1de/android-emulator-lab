@@ -816,6 +816,7 @@
    ".field public mNotFlags:I",
    ".field public mNotMode:I",
    ".field public mNotType:I",
+   ".field public mRequirements:[Landroid/window/TransitionFilter$Requirement;",
    ".field public mType:I"
   ],
   "methods": [
