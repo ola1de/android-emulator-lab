@@ -414,6 +414,10 @@ EXTRA_METHODS = {
         ".method public setApplyToken(Landroid/os/IBinder;)Landroid/view/SurfaceControl$Transaction;\n    .locals 0\n    return-object p0\n.end method",
         ".method public static setDefaultApplyToken(Landroid/os/IBinder;)V\n    .locals 0\n    return-void\n.end method",
     ],
+    # Launcher FATAL iter30 lab 51684638900: RemoteAnimationRunnerCompat.
+    "Landroid/window/RemoteTransitionStub;": [
+        ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Landroid/os/Binder;-><init>()V\n    return-void\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
