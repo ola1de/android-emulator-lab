@@ -257,6 +257,7 @@ EXTRA_FIELDS = {
         ".field public mNotType:I",
         ".field public mMode:I",
         ".field public mNotMode:I",
+        ".field public mRequirements:[Landroid/window/TransitionFilter$Requirement;",
     ],
     # Launcher FATAL run 51165197123 (next after DeviceStateManager
     # whitelist fix): AppWidgetProviderInfo.semConfigure field.
