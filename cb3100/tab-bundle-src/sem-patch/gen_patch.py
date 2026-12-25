@@ -231,6 +231,15 @@ OVERRIDES = {
 }
 
 EXTRA_FIELDS = {
+    # Launcher FATAL iter32 lab 51725421506: TransitionFilter fields.
+    "Landroid/window/TransitionFilter;": [
+        ".field public mFlags:I",
+        ".field public mNotFlags:I",
+        ".field public mType:I",
+        ".field public mNotType:I",
+        ".field public mMode:I",
+        ".field public mNotMode:I",
+    ],
     # Launcher FATAL run 51165197123 (next after DeviceStateManager
     # whitelist fix): AppWidgetProviderInfo.semConfigure field.
     "Landroid/appwidget/AppWidgetProviderInfo;": [
