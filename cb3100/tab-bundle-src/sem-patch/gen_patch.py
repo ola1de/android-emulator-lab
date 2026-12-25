@@ -244,6 +244,10 @@ EXTRA_FIELDS = {
         ".field public mTopActivityName:Ljava/lang/String;",
         ".field public mPackageName:Ljava/lang/String;",
         ".field public mComponentName:Landroid/content/ComponentName;",
+        ".field public mModes:[I",
+        ".field public mTypes:[I",
+        ".field public mActivityTypes:[I",
+        ".field public mWindowingModes:[I",
     ],
     # Launcher FATAL iter32 lab 51725421506: TransitionFilter fields.
     "Landroid/window/TransitionFilter;": [
