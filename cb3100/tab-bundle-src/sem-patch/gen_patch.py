@@ -418,6 +418,10 @@ EXTRA_METHODS = {
     "Landroid/window/RemoteTransitionStub;": [
         ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Landroid/os/Binder;-><init>()V\n    return-void\n.end method",
     ],
+    # Launcher FATAL iter31 lab 51704776385: ShellTransitionManager.
+    "Landroid/window/TransitionFilter;": [
+        ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
