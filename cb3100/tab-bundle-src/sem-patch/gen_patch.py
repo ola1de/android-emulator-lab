@@ -483,8 +483,8 @@ EXTRA_METHODS = {
     ],
     # Launcher FATAL iter44 lab 51948227636: WindowManagerWrapper.
     "Landroid/view/IWindowManager;": [
-        ".method public default getTopFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
-        ".method public default getFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+        ".method public getTopFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+        ".method public getFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
     ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
