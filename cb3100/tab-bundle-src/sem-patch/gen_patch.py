@@ -466,6 +466,11 @@ EXTRA_METHODS = {
     "Landroid/window/IOnBackInvokedCallback$Stub;": [
         ".method public constructor <init>()V\n    .locals 0\n    invoke-direct {p0}, Landroid/os/Binder;-><init>()V\n    return-void\n.end method",
     ],
+    # Launcher FATAL iter42 lab 51912410065: AppWidgetHostCompat.
+    "Landroid/appwidget/AppWidgetHost;": [
+        ".method public setInteractionHandler(Landroid/widget/RemoteViews$InteractionHandler;)V\n    .locals 0\n    return-void\n.end method",
+        ".method public getInteractionHandler()Landroid/widget/RemoteViews$InteractionHandler;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
