@@ -486,6 +486,13 @@ EXTRA_METHODS = {
         ".method public getTopFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
         ".method public getFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
     ],
+    # Launcher FATAL iter46 lab 51994470055: ActivityManagerWrapper.
+    "Landroid/app/ActivityTaskManager;": [
+        ".method public static getInstance()Landroid/app/ActivityTaskManager;\n    .locals 1\n    new-instance v0, Landroid/app/ActivityTaskManager;\n    invoke-direct {v0}, Landroid/app/ActivityTaskManager;-><init>()V\n    return-object v0\n.end method",
+    ],
+    "Lcom/android/internal/jank/InteractionJankMonitor;": [
+        ".method public static getInstance()Lcom/android/internal/jank/InteractionJankMonitor;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
