@@ -231,6 +231,9 @@ OVERRIDES = {
 }
 
 EXTRA_FIELDS = {
+    "Landroid/view/WindowManager$LayoutParams;": [
+        ".field public semExtensionFlags:I",
+    ],
     "Landroid/window/TransitionFilter$Requirement;": [
         ".field public mActivityType:I",
         ".field public mWindowingMode:I",
@@ -470,6 +473,13 @@ EXTRA_METHODS = {
     "Landroid/appwidget/AppWidgetHost;": [
         ".method public setInteractionHandler(Landroid/widget/RemoteViews$InteractionHandler;)V\n    .locals 0\n    return-void\n.end method",
         ".method public getInteractionHandler()Landroid/widget/RemoteViews$InteractionHandler;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+    ],
+    # Launcher FATAL iter43 lab 51930471312: SemWrapperKt.
+    "Landroid/view/WindowManager$LayoutParams;": [
+        ".method public semClearExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+        ".method public semAddExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+        ".method public semSetExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+        ".method public semGetExtensionFlags()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
     ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
