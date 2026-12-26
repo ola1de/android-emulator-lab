@@ -458,6 +458,10 @@ EXTRA_METHODS = {
     "Landroid/content/Context;": [
         ".method public getIApplicationThread()Landroid/app/IApplicationThread;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
     ],
+    # Launcher FATAL iter40 lab 51877838744: ShellTransitionManager.
+    "Landroid/window/RemoteTransition;": [
+        ".method public constructor <init>(Landroid/window/IRemoteTransition;Landroid/app/IApplicationThread;Ljava/lang/String;)V\n    .locals 0\n    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method",
+    ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
         "    .locals 0\n"
