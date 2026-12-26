@@ -624,6 +624,17 @@
    ".method public semSetVerticalScrollBarPaddingPosition(I)V\n    .locals 0\n    return-void\n.end method"
   ]
  },
+ "Landroid/view/WindowManager$LayoutParams;": {
+  "fields": [
+   ".field public semExtensionFlags:I"
+  ],
+  "methods": [
+   ".method public semClearExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public semAddExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public semSetExtensionFlags(I)V\n    .locals 0\n    return-void\n.end method",
+   ".method public semGetExtensionFlags()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method"
+  ]
+ },
  "Landroid/view/accessibility/AccessibilityManager;": {
   "fields": [],
   "methods": [
