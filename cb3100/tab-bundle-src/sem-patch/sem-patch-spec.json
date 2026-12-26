@@ -112,6 +112,13 @@
    ".method public semGetDeviceOwner()Ljava/lang/String;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method"
   ]
  },
+ "Landroid/appwidget/AppWidgetHost;": {
+  "fields": [],
+  "methods": [
+   ".method public setInteractionHandler(Landroid/widget/RemoteViews$InteractionHandler;)V\n    .locals 0\n    return-void\n.end method",
+   ".method public getInteractionHandler()Landroid/widget/RemoteViews$InteractionHandler;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method"
+  ]
+ },
  "Landroid/appwidget/AppWidgetHostView;": {
   "fields": [],
   "methods": [
