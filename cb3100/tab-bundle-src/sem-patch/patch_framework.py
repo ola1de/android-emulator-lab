@@ -377,12 +377,16 @@ def main():
                 promoted = []
                 for sig in list(skipped):
                     defn = defined.get(sig, "")
-                    if " blacklist " in f" {defn} ":
-                        # Hiddenapi blacklist is the real block:
-                        # DeviceStateManager.<init>()V is
-                        # ".method public constructor blacklist
-                        # <init>()V" in AOSP (bundle 51156812988).
-                        newdef = defn.replace(" blacklist ", " whitelist ")
+                    if any(t == "blacklist" or t.startswith("greylist")
+                           for t in defn.split()):
+                        # Hiddenapi blacklist/greylist* is the real
+                        # block (DeviceStateManager blacklist;
+                        # Context.getIApplicationThread greylist-max-o,
+                        # bundle 51873640993).
+                        newdef = " ".join(
+                            "whitelist" if (t == "blacklist" or
+                                            t.startswith("greylist")) else t
+                            for t in defn.split())
                         text = text.replace(defn, newdef, 1)
                         promoted.append(f"{defn} -> {newdef}")
                         skipped.remove(sig)
