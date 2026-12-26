@@ -417,6 +417,9 @@ def main():
                         text = text.replace(defn, newdef, 1)
                         promoted.append(f"{defn} -> {newdef}")
                         skipped.remove(sig)
+                if skipped:
+                    print(f"{info.filename}: {cls} SKIPPED-DEFS "
+                          f"{[(x, defined.get(x)) for x in skipped]}")
                 if promoted:
                     f.write_text(text)
                     changed = True
