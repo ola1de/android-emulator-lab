@@ -567,8 +567,8 @@
  "Landroid/view/IWindowManager;": {
   "fields": [],
   "methods": [
-   ".method public default getTopFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
-   ".method public default getFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method"
+   ".method public getTopFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+   ".method public getFocusedDisplayId()I\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method"
   ]
  },
  "Landroid/view/KeyEvent;": {
