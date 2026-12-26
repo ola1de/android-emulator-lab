@@ -386,6 +386,29 @@ def main():
                         text = text.replace(defn, newdef, 1)
                         promoted.append(f"{defn} -> {newdef}")
                         skipped.remove(sig)
+                    elif defn.startswith(".method ") and " abstract " in f" {defn} ":
+                        # Iter38 lab 51855039828: Context.
+                        # getIApplicationThread exists abstract/public,
+                        # dedup skipped it, launcher still FATAL.
+                        # Make concrete with default-return body.
+                        newdef = defn.replace(" abstract ", " ")
+                        if " public " not in f" {newdef} ":
+                            parts = [x for x in newdef.split()
+                                     if x not in ("private", "protected")]
+                            parts.insert(1, "public")
+                            newdef = " ".join(parts)
+                        ret = sig.rsplit(")", 1)[-1]
+                        if ret == "V":
+                            body = "    .locals 0\n    return-void\n"
+                        elif ret.startswith("L") or ret.startswith("["):
+                            body = ("    .locals 1\n    const/4 v0, 0x0\n"
+                                    "    return-object v0\n")
+                        else:
+                            body = ("    .locals 1\n    const/4 v0, 0x0\n"
+                                    "    return v0\n")
+                        text = text.replace(defn + "\n", newdef + "\n" + body, 1)
+                        promoted.append(f"{defn} -> {newdef} (concrete)")
+                        skipped.remove(sig)
                     elif defn.startswith(".method ") and " public " not in f" {defn} ":
                         parts = defn.split()
                         parts = [x for x in parts if x not in ("private", "protected")]
