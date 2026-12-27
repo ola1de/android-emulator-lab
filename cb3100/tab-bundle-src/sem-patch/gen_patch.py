@@ -492,6 +492,9 @@ EXTRA_METHODS = {
     ],
     "Lcom/android/internal/jank/InteractionJankMonitor;": [
         ".method public static getInstance()Lcom/android/internal/jank/InteractionJankMonitor;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+        ".method public cancel(I)Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+        ".method public begin(Landroid/view/View;I)Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
+        ".method public end(I)Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method",
     ],
     "Landroid/window/BackProgressAnimator;": [
         ".method public constructor <init>()V\n"
